@@ -12,6 +12,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/mobile"
 	"github.com/egoist/mygo/ui/richtext"
 )
 
@@ -101,6 +102,7 @@ func (a *App) currentNavTitle() string {
 
 func (a *App) tasksView() {
 	c := ui.Current()
+	compact := isCompactViewportPeek(c)
 	quickTitle := a.quickTitle
 	quickPriority := a.quickPriority
 	quickDueDate := a.quickDueDate
@@ -166,74 +168,122 @@ func (a *App) tasksView() {
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
-		// Unified TitleBar drag zone on content pane
-		ui.Box().DragWindow().Style(
-			s.Width(s.Fill),
-			s.Height(func() float32 {
-				tb := c.TitleBar().Get()
-				if tb.Bottom > 8 {
-					return tb.Bottom - 2
-				}
-				return 10
-			}),
-		)
+		if !compact {
+			// Unified TitleBar drag zone on content pane
+			ui.Box().DragWindow().Style(
+				s.Width(s.Fill),
+				s.Height(func() float32 {
+					tb := c.TitleBar().Get()
+					if tb.Bottom > 8 {
+						return tb.Bottom - 2
+					}
+					return 10
+				}),
+			)
 
-		// Things 3 Header with jewel-tone icon, large bold title, count & search
-		ui.Row().DragWindow().Style(thingsHeaderStyle).Children(func() {
-			ui.DynamicOn(func() string { return a.navID.Get() }, func(_ string) {
-				ic, _ := navHeaderIconAndColor(a.navID.Peek())
-				ui.Icon(ic).Style(s.Width(24), s.Height(24))
-			})
-			ui.Text(a.currentNavTitle).Style(s.FontSize(22), s.FontWeight(s.Bold))
-			ui.Text(func() string {
-				n := len(a.tasks.Get())
-				if n == 0 {
-					return ""
-				}
-				return fmt.Sprintf("%d", n)
-			}).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted), s.Padding(4, 0, 0, 0))
-
-			ui.Spacer()
-			ui.SearchField(a.searchQuery).
-				Placeholder("搜索当前或全部任务…").
-				Label("搜索任务").
-				Style(s.Width(200))
-			ui.Show(func() bool { return a.navID.Get() == "today" }, func() {
-				ui.Button("").
-					Label("规划建议").
-					Tooltip("查看已逾期、无日期与未来任务，一键添加到今天").
-					OnClick(func() { a.showSuggestions.Update(func(v bool) bool { return !v }) }).
-					Style(s.Padding(5, 10), s.Gap(5), s.When(a.showSuggestions, s.Background(thingsRowSelectedBg))).
-					Children(func() {
-						ui.Icon(iconSparkles).Style(s.Width(14), s.Height(14), s.TextColor(thingsGold))
-						ui.Text("规划建议").Style(s.FontSize(12), s.FontWeight(s.Medium))
-						ui.Show(func() bool { return a.suggestionCount.Get() > 0 }, func() {
-							ui.Badge(func() string { return fmt.Sprint(a.suggestionCount.Get()) })
-						})
-					})
-			})
-			ui.Show(a.vaultUnlocked, func() {
-				ui.Button("立即同步").
-					Disabled(a.syncing).
-					OnClick(func() {
-						a.RunSync(c, func(stats engine.SyncStats, err error) {
-							if err != nil {
-								c.Toast("同步失败: " + err.Error())
-							} else {
-								c.Toast(fmt.Sprintf("同步完成（拉取 %d，推送 %d）", stats.PulledChanges, stats.PushedChanges))
-							}
-						})
-					})
-			})
-			ui.Button("").
-				Label("切换详情栏").
-				Tooltip("显示 / 隐藏右侧详情栏 (⌘\\)").
-				OnClick(func() { a.ToggleInspector() }).
-				Style(s.Padding(6, 8), s.When(a.showInspector, s.Background(thingsRowSelectedBg))).
-				Children(func() {
-					ui.Icon(iconPanelRight).Style(s.Width(15), s.Height(15))
+			// Things 3 Header with jewel-tone icon, large bold title, count & search
+			ui.Row().DragWindow().Style(thingsHeaderStyle).Children(func() {
+				ui.DynamicOn(func() string { return a.navID.Get() }, func(_ string) {
+					ic, _ := navHeaderIconAndColor(a.navID.Peek())
+					ui.Icon(ic).Style(s.Width(24), s.Height(24))
 				})
-		})
+				ui.Text(a.currentNavTitle).Style(s.FontSize(22), s.FontWeight(s.Bold))
+				ui.Text(func() string {
+					n := len(a.tasks.Get())
+					if n == 0 {
+						return ""
+					}
+					return fmt.Sprintf("%d", n)
+				}).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted), s.Padding(4, 0, 0, 0))
+
+				ui.Spacer()
+				ui.SearchField(a.searchQuery).
+					Placeholder("搜索当前或全部任务…").
+					Label("搜索任务").
+					Style(s.Width(200))
+				ui.Show(func() bool { return a.navID.Get() == "today" }, func() {
+					ui.Button("").
+						Label("规划建议").
+						Tooltip("查看已逾期、无日期与未来任务，一键添加到今天").
+						OnClick(func() { a.showSuggestions.Update(func(v bool) bool { return !v }) }).
+						Style(s.Padding(5, 10), s.Gap(5), s.When(a.showSuggestions, s.Background(thingsRowSelectedBg))).
+						Children(func() {
+							ui.Icon(iconSparkles).Style(s.Width(14), s.Height(14), s.TextColor(thingsGold))
+							ui.Text("规划建议").Style(s.FontSize(12), s.FontWeight(s.Medium))
+							ui.Show(func() bool { return a.suggestionCount.Get() > 0 }, func() {
+								ui.Badge(func() string { return fmt.Sprint(a.suggestionCount.Get()) })
+							})
+						})
+				})
+				ui.Show(a.vaultUnlocked, func() {
+					ui.Button("立即同步").
+						Disabled(a.syncing).
+						OnClick(func() {
+							a.RunSync(c, func(stats engine.SyncStats, err error) {
+								if err != nil {
+									c.Toast("同步失败: " + err.Error())
+								} else {
+									c.Toast(fmt.Sprintf("同步完成（拉取 %d，推送 %d）", stats.PulledChanges, stats.PushedChanges))
+								}
+							})
+						})
+				})
+				ui.Button("").
+					Label("切换详情栏").
+					Tooltip("显示 / 隐藏右侧详情栏 (⌘\\)").
+					OnClick(func() { a.ToggleInspector() }).
+					Style(s.Padding(6, 8), s.When(a.showInspector, s.Background(thingsRowSelectedBg))).
+					Children(func() {
+						ui.Icon(iconPanelRight).Style(s.Width(15), s.Height(15))
+					})
+			})
+		} else {
+			// Compact mobile search & utility strip (nav title lives in TopBar)
+			ui.Column().Style(s.Width(s.Fill), s.Padding(8, 12, 6, 12), s.Gap(6), s.NoShrink(true)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.SearchField(a.searchQuery).
+						Placeholder("搜索当前或全部任务…").
+						Label("搜索任务").
+						Style(s.Grow(1), s.MinWidth(120))
+					ui.Text(func() string {
+						n := len(a.tasks.Get())
+						if n == 0 {
+							return ""
+						}
+						return fmt.Sprintf("%d 项", n)
+					}).Style(mutedSmallStyle)
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
+					ui.Show(func() bool { return a.navID.Get() == "today" }, func() {
+						ui.Button("").
+							Label("规划建议").
+							OnClick(func() { a.showSuggestions.Update(func(v bool) bool { return !v }) }).
+							Style(s.Padding(4, 9), s.Gap(5), s.When(a.showSuggestions, s.Background(thingsRowSelectedBg))).
+							Children(func() {
+								ui.Icon(iconSparkles).Style(s.Width(13), s.Height(13), s.TextColor(thingsGold))
+								ui.Text("规划建议").Style(s.FontSize(12), s.FontWeight(s.Medium))
+								ui.Show(func() bool { return a.suggestionCount.Get() > 0 }, func() {
+									ui.Badge(func() string { return fmt.Sprint(a.suggestionCount.Get()) })
+								})
+							})
+					})
+					ui.Show(a.vaultUnlocked, func() {
+						ui.Button("立即同步").
+							Disabled(a.syncing).
+							OnClick(func() {
+								a.RunSync(c, func(stats engine.SyncStats, err error) {
+									if err != nil {
+										c.Toast("同步失败: " + err.Error())
+									} else {
+										c.Toast(fmt.Sprintf("同步完成（拉取 %d，推送 %d）", stats.PulledChanges, stats.PushedChanges))
+									}
+								})
+							}).
+							Style(s.Padding(4, 9), s.FontSize(12))
+					})
+				})
+			})
+		}
 
 		// Today Events Banner pinned at the top of the middle pane (above Quick-Add & Tasks)
 		ui.Show(
@@ -242,14 +292,22 @@ func (a *App) tasksView() {
 		)
 
 		// Things 3 Elevated Quick-Add Card with live NLP preview
+		quickCardStyle := thingsQuickAddCardStyle
+		quickRowStyle := s.Of(s.Gap(8), s.Align(s.Center))
+		quickInputStyle := s.Of(s.Grow(1))
+		if compact {
+			quickCardStyle = s.Of(thingsCardStyle, s.Margin(0, 12, 8, 12), s.Padding(8, 10), s.Gap(6))
+			quickRowStyle = s.Of(s.Gap(6), s.Align(s.Center), s.Wrap(true))
+			quickInputStyle = s.Of(s.Grow(1), s.MinWidth(140))
+		}
 		ui.Show(func() bool { return a.navID.Get() != "completed" }, func() {
-			ui.Column().Style(thingsQuickAddCardStyle).Children(func() {
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Column().Style(quickCardStyle).Children(func() {
+				ui.Row().Style(quickRowStyle).Children(func() {
 					in := ui.TextInput(quickTitle).
 						Placeholder("新待办（支持：明天 14:30 提交周报 !高 #工作 / 每周一 同步例会）…").
 						OnSubmit(createQuickTask).
 						Label("新待办标题").
-						Style(s.Grow(1))
+						Style(quickInputStyle)
 					a.quickAddFocusEl = &in
 
 					ui.Select(quickPriority, []string{"无", "低", "中", "高"}).
@@ -345,6 +403,16 @@ func (a *App) tasksView() {
 				})
 			},
 			func() {
+				if compact {
+					ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Padding(4, 12, 88, 12), s.Gap(4)).Children(func() {
+							ui.For(a.tasks, func(t engine.Task) string { return t.ID }, func(t engine.Task) {
+								a.mobileTaskSwipeRow(c, t)
+							})
+						})
+					})
+					return
+				}
 				ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.Padding(4, 22, 16, 22)).Children(func() {
 					ui.List(a.tasks, func(t engine.Task) string { return t.ID }, func(t engine.Task, r ui.ListRow) {
 						a.thingsTaskRow(c, t, r)
@@ -479,7 +547,64 @@ func (a *App) thingsTaskRow(c *ui.Context, t engine.Task, r ui.ListRow) {
 		})
 	})
 
-	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+	a.thingsTaskRowContent(c, t, false)
+}
+
+func (a *App) mobileTaskSwipeRow(c *ui.Context, t engine.Task) {
+	taskID := t.ID
+	latestTask := func() engine.Task {
+		if g := a.taskGraph.Peek(); g != nil {
+			if cur, ok := g.ByID[taskID]; ok {
+				return cur
+			}
+		}
+		return t
+	}
+
+	mobile.SwipeRow(nil, mobile.SwipeOptions{
+		Rounded: true,
+		Leading: []mobile.SwipeAction{
+			{
+				Label: "今日",
+				Icon:  iconToday,
+				Color: thingsGold,
+				OnTap: func() {
+					cur := latestTask()
+					if cur.StartDate != nil && *cur.StartDate == a.todayStr() {
+						a.RemoveTaskFromTodayWithToast(c, cur)
+					} else {
+						a.AddTaskToTodayWithToast(c, cur)
+					}
+				},
+			},
+		},
+		Trailing: []mobile.SwipeAction{
+			{
+				Label:       "删除",
+				Icon:        iconTrash,
+				Destructive: true,
+				OnTap: func() {
+					cur := latestTask()
+					a.DeleteEntityWithUndo(c, protocol.EntityTask, cur.ID, cur.Title)
+				},
+			},
+		},
+	}, func() {
+		a.thingsTaskRowContent(c, t, true)
+	})
+}
+
+func (a *App) thingsTaskRowContent(c *ui.Context, t engine.Task, compact bool) {
+	taskID := t.ID
+
+	rowCol := ui.Column().Style(s.Width(s.Fill))
+	if compact {
+		rowCol.Style(
+			s.Radius(8),
+			s.When(func() bool { return a.selectedTaskID.Get() == taskID }, s.Background(thingsRowSelectedBg)),
+		)
+	}
+	rowCol.Children(func() {
 		// Primary task header row (reacts to taskGraph mutations)
 		ui.DynamicOn(func() string {
 			return fmt.Sprintf("%p|%s", a.taskGraph.Get(), taskID)
@@ -563,7 +688,13 @@ func (a *App) thingsTaskRow(c *ui.Context, t engine.Task, r ui.ListRow) {
 				}
 
 				// Title & inline metadata chips
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+				titleCol := ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3))
+				if compact {
+					titleCol.Label("查看任务: " + cur.Title).OnClick(func() {
+						a.SelectTaskAndReveal(c, cur.ID)
+					})
+				}
+				titleCol.Children(func() {
 					ui.Row().Style(s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
 						titleStyle := s.Of(s.FontSize(14), s.FontWeight(s.Regular))
 						if isDone {

@@ -5,8 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"astraia-todo/pkg/protocol"
+
+	"github.com/egoist/mygo"
 )
 
 // ClientConfig stores local-only client configuration (never synced).
@@ -49,12 +52,21 @@ func calViewStringFromMode(mode int) string {
 }
 
 // DefaultDataDir returns the default per-user configuration directory for AstraiaTodo.
+// On iOS and Android it prefers MyGo's sandboxed PathUserData container.
 func DefaultDataDir() string {
-	dir, err := os.UserConfigDir()
-	if err != nil || dir == "" {
-		return "."
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		if dir, err := mygo.App.Path(mygo.PathUserData); err == nil && dir != "" {
+			return dir
+		}
 	}
-	return filepath.Join(dir, "AstraiaTodo")
+	dir, err := os.UserConfigDir()
+	if err == nil && dir != "" {
+		return filepath.Join(dir, "AstraiaTodo")
+	}
+	if fallback, fErr := mygo.App.Path(mygo.PathUserData); fErr == nil && fallback != "" {
+		return fallback
+	}
+	return "."
 }
 
 // LoadConfig loads ClientConfig from path, returning sensible defaults if the file does not exist yet.

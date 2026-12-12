@@ -10,6 +10,13 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func modalPanelWidth(c *ui.Context, desktopW float32) float32 {
+	if isCompactViewportPeek(c) && desktopW > 350 {
+		return 350
+	}
+	return desktopW
+}
+
 func (a *App) renderDialogs() {
 	c := ui.Current()
 	a.newListDialog(c)
@@ -22,7 +29,7 @@ func (a *App) newListDialog(c *ui.Context) {
 	kindSig := ui.NewSignal("hybrid")
 
 	ui.Dialog(a.showNewListModal, func(panel ui.Element) {
-		panel.Style(s.Width(380), s.Padding(18), s.Gap(12))
+		panel.Style(s.Width(modalPanelWidth(c, 380)), s.MaxWidth(s.Percent(94)), s.Padding(18), s.Gap(12))
 		ui.Text("新建清单 / 日历").Style(s.FontSize(16), s.FontWeight(s.Bold))
 		submit := func() {
 			title := strings.TrimSpace(titleSig.Peek())
@@ -61,7 +68,7 @@ func (a *App) newTagDialog(c *ui.Context) {
 	nameSig := ui.NewSignal("")
 
 	ui.Dialog(a.showNewTagModal, func(panel ui.Element) {
-		panel.Style(s.Width(340), s.Padding(18), s.Gap(12))
+		panel.Style(s.Width(modalPanelWidth(c, 340)), s.MaxWidth(s.Percent(94)), s.Padding(18), s.Gap(12))
 		ui.Text("新建标签").Style(s.FontSize(16), s.FontWeight(s.Bold))
 		submit := func() {
 			name := strings.TrimSpace(nameSig.Peek())
@@ -108,7 +115,7 @@ func (a *App) newEventDialog(c *ui.Context) {
 	rruleSig := ui.NewSignal("")
 
 	ui.Dialog(a.showNewEventModal, func(panel ui.Element) {
-		panel.Style(s.Width(440), s.Padding(18), s.Gap(12))
+		panel.Style(s.Width(modalPanelWidth(c, 440)), s.MaxWidth(s.Percent(94)), s.Padding(18), s.Gap(12))
 		ui.Column().Style(s.Gap(2)).Children(func() {
 			ui.Text("新建日程 (Event)").Style(s.FontSize(16), s.FontWeight(s.Bold))
 			ui.Text("日程随时间流逝，不会触发逾期或要求勾选完成").Style(mutedSmallStyle)

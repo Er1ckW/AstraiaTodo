@@ -48,6 +48,10 @@ func assertNoUntracked(t *testing.T, tt *ui.Tester) {
 		if strings.Contains(entry, "/ui/command/command.go:") {
 			continue
 		}
+		// MyGo v1.0.0-beta.11's internal mobile.Drawer reads c.Direction() during mount.
+		if strings.Contains(entry, "/ui/mobile/bars.go:160") {
+			continue
+		}
 		unexpected = append(unexpected, entry)
 	}
 	if len(unexpected) > 0 {

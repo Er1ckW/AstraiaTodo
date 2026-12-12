@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"runtime"
 	"strings"
 	"time"
 
@@ -110,6 +111,36 @@ type App struct {
 	showNewTagModal   *ui.Signal[bool]
 	showNewEventModal *ui.Signal[bool]
 	showDeleteConfirm *ui.Signal[bool]
+
+	// Mobile Adaptive UI State
+	mobileTab           *ui.Signal[int] // 0=today, 1=inbox, 2=calendar, 3=all, 4=settings
+	mobileDrawerOpen    *ui.Signal[bool]
+	mobileInspectorOpen *ui.Signal[bool]
+	mobilePoolSheetOpen *ui.Signal[bool]
+}
+
+const compactBreakpointWidth float32 = 760
+
+func isCompactViewport(c *ui.Context) bool {
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		return true
+	}
+	if c == nil {
+		return false
+	}
+	w := c.Size().Get().Width
+	return w > 0 && w < compactBreakpointWidth
+}
+
+func isCompactViewportPeek(c *ui.Context) bool {
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		return true
+	}
+	if c == nil {
+		return false
+	}
+	w := c.Size().Peek().Width
+	return w > 0 && w < compactBreakpointWidth
 }
 
 func themeModeFromString(v string) int {
@@ -241,6 +272,11 @@ func NewApp(eng *engine.Engine, configPath string, cfg ClientConfig, nowFn func(
 		showNewTagModal:   ui.NewSignal(false),
 		showNewEventModal: ui.NewSignal(false),
 		showDeleteConfirm: ui.NewSignal(false),
+
+		mobileTab:           ui.NewSignal(0),
+		mobileDrawerOpen:    ui.NewSignal(false),
+		mobileInspectorOpen: ui.NewSignal(false),
+		mobilePoolSheetOpen: ui.NewSignal(false),
 	}
 	app.RefreshAll()
 	return app
@@ -340,6 +376,68 @@ func (a *App) ToggleInspector() {
 func (a *App) SetCalendarViewMode(mode int) {
 	a.calViewMode.Set(mode)
 	a.RefreshAll()
+}
+
+// SelectTaskAndReveal selects taskID for the inspector and opens the mobile inspector sheet on compact screens.
+func (a *App) SelectTaskAndReveal(c *ui.Context, taskID string) {
+	a.selectedEventID.Set("")
+	a.selectedTaskID.Set(taskID)
+	a.RefreshSelection()
+	if taskID != "" && isCompactViewportPeek(c) {
+		a.mobileInspectorOpen.Set(true)
+	}
+}
+
+// SelectEventAndReveal selects eventID for the inspector and opens the mobile inspector sheet on compact screens.
+func (a *App) SelectEventAndReveal(c *ui.Context, eventID string) {
+	a.selectedTaskID.Set("")
+	a.selectedEventID.Set(eventID)
+	a.RefreshSelection()
+	if eventID != "" && isCompactViewportPeek(c) {
+		a.mobileInspectorOpen.Set(true)
+	}
+}
+
+// NavigateMobileTab switches the active workspace view to match mobile bottom tab index idx.
+func (a *App) NavigateMobileTab(c *ui.Context, idx int) {
+	switch idx {
+	case 0:
+		a.navID.Set("today")
+		a.RefreshAll()
+	case 1:
+		a.navID.Set("inbox")
+		a.RefreshAll()
+	case 2:
+		if isCompactViewportPeek(c) && a.calViewMode.Peek() == calModeWeek {
+			a.calViewMode.Set(calModeDay)
+		}
+		a.navID.Set("calendar")
+		a.RefreshAll()
+	case 3:
+		a.navID.Set("all")
+		a.RefreshAll()
+	case 4:
+		a.OpenSettings(0)
+	}
+}
+
+func (a *App) syncMobileTabFromNav(nav string) {
+	target := -1
+	switch nav {
+	case "today":
+		target = 0
+	case "inbox":
+		target = 1
+	case "calendar":
+		target = 2
+	case "all":
+		target = 3
+	case "settings":
+		target = 4
+	}
+	if a.mobileTab.Peek() != target {
+		a.mobileTab.Set(target)
+	}
 }
 
 // AddTaskToTodayWithToast schedules task t into My Day (preserving existing due_date).
@@ -990,9 +1088,11 @@ func (a *App) DeleteEntityWithUndo(c *ui.Context, entityType, entityID, toastLab
 	}
 	if entityType == protocol.EntityTask && a.selectedTaskID.Peek() == entityID {
 		a.selectedTaskID.Set("")
+		a.mobileInspectorOpen.Set(false)
 	}
 	if entityType == protocol.EntityEvent && a.selectedEventID.Peek() == entityID {
 		a.selectedEventID.Set("")
+		a.mobileInspectorOpen.Set(false)
 	}
 	if entityType == protocol.EntityList && a.navID.Peek() == "list:"+entityID {
 		a.navID.Set("today")

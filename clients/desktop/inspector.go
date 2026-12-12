@@ -88,36 +88,44 @@ func toggleMarkdownTaskLine(src string, line int, checked bool) string {
 
 func (a *App) inspectorPane() {
 	c := ui.Current()
+	compact := isCompactViewportPeek(c)
 
-	ui.Column().Label("属性详情面板").Style(inspectorWrapStyle).Children(func() {
-		ui.Box().DragWindow().Style(
-			s.Width(s.Fill),
-			s.Height(func() float32 {
-				tb := c.TitleBar().Get()
-				if tb.Bottom > 8 {
-					return tb.Bottom - 2
-				}
-				return 10
-			}),
-		)
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Padding(6, 14),
-			s.Justify(s.SpaceBetween),
-			s.Align(s.Center),
-			s.BorderWidth(0, 0, 1, 0),
-			s.BorderColor(s.Palette.Border),
-		).Children(func() {
-			ui.Text("属性面板").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
-			ui.Button("").
-				Label("隐藏详情栏").
-				Tooltip("隐藏右侧属性栏 (⌘\\)").
-				OnClick(func() { a.setShowInspector(false) }).
-				Style(s.Padding(4, 6)).
-				Children(func() {
-					ui.Icon(iconPanelRight).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
-				})
-		})
+	wrapStyle := s.Of(inspectorWrapStyle)
+	if compact {
+		wrapStyle = s.Of(inspectorWrapStyle, s.BorderWidth(0), s.Background(s.Palette.Background))
+	}
+
+	ui.Column().Label("属性详情面板").Style(wrapStyle).Children(func() {
+		if !compact {
+			ui.Box().DragWindow().Style(
+				s.Width(s.Fill),
+				s.Height(func() float32 {
+					tb := c.TitleBar().Get()
+					if tb.Bottom > 8 {
+						return tb.Bottom - 2
+					}
+					return 10
+				}),
+			)
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(6, 14),
+				s.Justify(s.SpaceBetween),
+				s.Align(s.Center),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(s.Palette.Border),
+			).Children(func() {
+				ui.Text("属性面板").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
+				ui.Button("").
+					Label("隐藏详情栏").
+					Tooltip("隐藏右侧属性栏 (⌘\\)").
+					OnClick(func() { a.setShowInspector(false) }).
+					Style(s.Padding(4, 6)).
+					Children(func() {
+						ui.Icon(iconPanelRight).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+					})
+			})
+		}
 		ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 			ui.DynamicOn(func() string {
 				tid := a.selectedTaskID.Get()

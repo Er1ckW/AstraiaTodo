@@ -31,56 +31,112 @@ var (
 
 func (a *App) settingsView() {
 	c := ui.Current()
+	compact := isCompactViewportPeek(c)
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
-		// Unified TitleBar drag area
-		ui.Box().DragWindow().Style(
-			s.Width(s.Fill),
-			s.Height(func() float32 {
-				tb := c.TitleBar().Get()
-				if tb.Bottom > 8 {
-					return tb.Bottom - 2
-				}
-				return 10
-			}),
-		)
+		if !compact {
+			// Unified TitleBar drag area
+			ui.Box().DragWindow().Style(
+				s.Width(s.Fill),
+				s.Height(func() float32 {
+					tb := c.TitleBar().Get()
+					if tb.Bottom > 8 {
+						return tb.Bottom - 2
+					}
+					return 10
+				}),
+			)
 
-		// Settings Top Bar
-		ui.Row().DragWindow().Style(settingsHeaderStyle).Children(func() {
-			ui.Button("← 返回").OnClick(func() {
-				a.CloseSettings()
+			// Settings Top Bar
+			ui.Row().DragWindow().Style(settingsHeaderStyle).Children(func() {
+				ui.Button("← 返回").OnClick(func() {
+					a.CloseSettings()
+				})
+				ui.Icon(iconSettings).Style(s.Width(20), s.Height(20), s.TextColor(thingsBlue))
+				ui.Column().Style(s.Gap(1)).Children(func() {
+					ui.Text("设置").Style(s.FontSize(18), s.FontWeight(s.Bold))
+					ui.Text("外观、服务端同步、ICS 订阅、冲突处理及个性化工作日历 (⌘,)").Style(mutedSmallStyle)
+				})
+				ui.Spacer()
+				ui.Text(a.syncStatus).Style(thingsPillStyle, s.TextColor(s.Palette.Accent))
 			})
-			ui.Icon(iconSettings).Style(s.Width(20), s.Height(20), s.TextColor(thingsBlue))
-			ui.Column().Style(s.Gap(1)).Children(func() {
-				ui.Text("设置").Style(s.FontSize(18), s.FontWeight(s.Bold))
-				ui.Text("外观、服务端同步、ICS 订阅、冲突处理及个性化工作日历 (⌘,)").Style(mutedSmallStyle)
+		} else {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(8, 14),
+				s.Gap(8),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(s.Palette.Border),
+				s.NoShrink(true),
+			).Children(func() {
+				ui.Text("外观、同步、订阅、冲突与工作日历").Style(mutedSmallStyle)
+				ui.Text(a.syncStatus).Style(thingsPillStyle, s.TextColor(s.Palette.Accent))
 			})
-			ui.Spacer()
-			ui.Text(a.syncStatus).Style(thingsPillStyle, s.TextColor(s.Palette.Accent))
-		})
+		}
 
 		// Unified Settings Category Tabs
-		ui.Row().Style(
-			s.Padding(10, 24),
-			s.Gap(10),
-			s.Align(s.Center),
-			s.Background(s.Palette.Surface),
-			s.BorderWidth(0, 0, 1, 0),
-			s.BorderColor(s.Palette.Border),
-		).Children(func() {
-			ui.Segmented(a.settingsTab, "外观与偏好", "服务器与同步", "ICS 订阅", "冲突副本", "工作日历").Label("设置分类")
-			ui.Show(func() bool { return a.conflictCount.Get() > 0 }, func() {
-				ui.Button(func() string {
-					return fmt.Sprintf("待处理冲突 (%d)", a.conflictCount.Get())
-				}).OnClick(func() {
-					a.settingsTab.Set(3)
-				}).Style(s.Padding(3, 8), s.FontSize(11), s.TextColor(s.Palette.Warning))
+		if compact {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Wrap(true),
+				s.Padding(8, 12),
+				s.Gap(6),
+				s.Align(s.Center),
+				s.Background(s.Palette.Surface),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(s.Palette.Border),
+				s.NoShrink(true),
+			).Children(func() {
+				tabTitles := []string{"外观与偏好", "服务器与同步", "ICS 订阅", "冲突副本", "工作日历"}
+				for i, title := range tabTitles {
+					idx := i
+					on := func() bool { return a.settingsTab.Get() == idx }
+					ui.Button(title).
+						OnClick(func() { a.settingsTab.Set(idx) }).
+						Style(
+							s.Padding(5, 10),
+							s.Radius(14),
+							s.FontSize(12),
+							s.When(on, s.Of(s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))),
+						)
+				}
+				ui.Show(func() bool { return a.conflictCount.Get() > 0 }, func() {
+					ui.Button(func() string {
+						return fmt.Sprintf("待处理冲突 (%d)", a.conflictCount.Get())
+					}).OnClick(func() {
+						a.settingsTab.Set(3)
+					}).Style(s.Padding(4, 8), s.FontSize(11), s.TextColor(s.Palette.Warning))
+				})
 			})
-		})
+		} else {
+			ui.Row().Style(
+				s.Padding(10, 24),
+				s.Gap(10),
+				s.Align(s.Center),
+				s.Background(s.Palette.Surface),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(s.Palette.Border),
+			).Children(func() {
+				ui.Segmented(a.settingsTab, "外观与偏好", "服务器与同步", "ICS 订阅", "冲突副本", "工作日历").Label("设置分类")
+				ui.Show(func() bool { return a.conflictCount.Get() > 0 }, func() {
+					ui.Button(func() string {
+						return fmt.Sprintf("待处理冲突 (%d)", a.conflictCount.Get())
+					}).OnClick(func() {
+						a.settingsTab.Set(3)
+					}).Style(s.Padding(3, 8), s.FontSize(11), s.TextColor(s.Palette.Warning))
+				})
+			})
+		}
 
 		// Scrollable Tab Content Area
+		contentPad := s.Padding(22, 28)
+		if compact {
+			contentPad = s.Padding(14, 14)
+		}
 		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), s.Padding(22, 28), s.Gap(16)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), contentPad, s.Gap(16)).Children(func() {
 				ui.Show(func() bool { return a.settingsTab.Get() == 0 }, func() {
 					a.settingsAppearanceTab(c)
 				})

@@ -22,7 +22,35 @@ func (a *App) middlePaneView() {
 	)
 }
 
-// View is the root MyGo native UI view for AstraiaTodo.
+func (a *App) desktopShellView(c *ui.Context) {
+	ui.Split(
+		a.sidebarWidth,
+		func() { a.sidebarPane() },
+		func() {
+			ui.Show(
+				func() bool { return a.navID.Get() == "settings" },
+				func() { a.settingsView() },
+				func() {
+					ui.Show(
+						a.showInspector,
+						func() {
+							ui.Split(
+								a.inspectorW,
+								func() { a.middlePaneView() },
+								func() { a.inspectorPane() },
+							).Second().Reset(340).Limits(ui.SplitLimits{FirstMin: 420, SecondMin: 260}).Style(s.Width(s.Fill), s.Height(s.Fill))
+						},
+						func() {
+							a.middlePaneView()
+						},
+					)
+				},
+			)
+		},
+	).Reset(230).Limits(ui.SplitLimits{FirstMin: 180, SecondMin: 680}).Style(s.Width(s.Fill), s.Height(s.Fill))
+}
+
+// View is the root MyGo native UI view for AstraiaTodo, adapting between 3-pane desktop and compact mobile.
 func (a *App) View() {
 	c := ui.Current()
 	c.SetThemes(ThingsLightTheme(), ThingsDarkTheme())
@@ -68,6 +96,12 @@ func (a *App) View() {
 		}
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
+		if isCompactViewportPeek(c) {
+			if a.selectedTaskID.Peek() != "" || a.selectedEventID.Peek() != "" {
+				a.mobileInspectorOpen.Set(!a.mobileInspectorOpen.Peek())
+			}
+			return
+		}
 		a.ToggleInspector()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyR, func() {
@@ -91,37 +125,19 @@ func (a *App) View() {
 		}
 	})
 
+	compact := ui.NewMemo(func() bool { return isCompactViewport(c) })
+
 	ui.Box().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.Background(s.Palette.Background),
 		s.When(func() bool { return c.Vibrancy().Get() }, s.Background(s.Transparent)),
 	).Children(func() {
-		ui.Split(
-			a.sidebarWidth,
-			func() { a.sidebarPane() },
-			func() {
-				ui.Show(
-					func() bool { return a.navID.Get() == "settings" },
-					func() { a.settingsView() },
-					func() {
-						ui.Show(
-							a.showInspector,
-							func() {
-								ui.Split(
-									a.inspectorW,
-									func() { a.middlePaneView() },
-									func() { a.inspectorPane() },
-								).Second().Reset(340).Limits(ui.SplitLimits{FirstMin: 420, SecondMin: 260}).Style(s.Width(s.Fill), s.Height(s.Fill))
-							},
-							func() {
-								a.middlePaneView()
-							},
-						)
-					},
-				)
-			},
-		).Reset(230).Limits(ui.SplitLimits{FirstMin: 180, SecondMin: 680}).Style(s.Width(s.Fill), s.Height(s.Fill))
+		ui.Show(
+			compact,
+			func() { a.mobileShellView(c) },
+			func() { a.desktopShellView(c) },
+		)
 
 		a.renderDialogs()
 		a.renderCommandPalette()
@@ -161,8 +177,8 @@ func main() {
 			Title:         *titleFlag,
 			Width:         1280,
 			Height:        820,
-			MinWidth:      960,
-			MinHeight:     600,
+			MinWidth:      390,
+			MinHeight:     560,
 			TitleBarStyle: mygo.TitleBarHidden,
 			Vibrancy:      mygo.VibrancyMica,
 			StateKey:      "astraia-main",

@@ -176,23 +176,32 @@ func resolveTargetDay(winX float32, origIdx int, days []dayTimelineData, colEls 
 
 func (a *App) calendarView() {
 	c := ui.Current()
+	compact := isCompactViewportPeek(c)
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
-		ui.Box().DragWindow().Style(
-			s.Width(s.Fill),
-			s.Height(func() float32 {
-				tb := c.TitleBar().Get()
-				if tb.Bottom > 8 {
-					return tb.Bottom - 2
-				}
-				return 10
-			}),
-		)
+		if !compact {
+			ui.Box().DragWindow().Style(
+				s.Width(s.Fill),
+				s.Height(func() float32 {
+					tb := c.TitleBar().Get()
+					if tb.Bottom > 8 {
+						return tb.Bottom - 2
+					}
+					return 10
+				}),
+			)
+		}
 
 		// Calendar Toolbar
-		ui.Row().DragWindow().Style(calendarHeaderBarStyle).Children(func() {
-			ui.Icon(iconCalendarCoral).Style(s.Width(20), s.Height(20))
-			ui.Text("日程与时间块").Style(s.FontSize(18), s.FontWeight(s.Bold))
+		toolbarStyle := calendarHeaderBarStyle
+		if compact {
+			toolbarStyle = s.Of(calendarHeaderBarStyle, s.Padding(8, 12), s.Gap(8), s.Wrap(true), s.NoShrink(true))
+		}
+		ui.Row().DragWindow().Style(toolbarStyle).Children(func() {
+			if !compact {
+				ui.Icon(iconCalendarCoral).Style(s.Width(20), s.Height(20))
+				ui.Text("日程与时间块").Style(s.FontSize(18), s.FontWeight(s.Bold))
+			}
 			ui.Segmented(a.calViewMode, "月视图", "周视图", "日视图").Label("日历视图模式")
 
 			ui.Button("◀").Label("上一周期").OnClick(func() {
@@ -239,7 +248,9 @@ func (a *App) calendarView() {
 				}
 			}).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 
-			ui.Spacer()
+			if !compact {
+				ui.Spacer()
+			}
 			ui.Button("刷新订阅").OnClick(func() {
 				a.RefreshSubscriptions(c, func(n int, err error) {
 					if err != nil {
@@ -249,49 +260,66 @@ func (a *App) calendarView() {
 					}
 				})
 			})
-			ui.PrimaryButton("+ 新建日程").OnClick(func() {
-				a.openNewEventModal(a.calFocusDate.Peek().Format("2006-01-02"), "18:00", "20:00", false)
-			})
-			ui.Button("").
-				Label("切换详情栏").
-				Tooltip("显示 / 隐藏右侧详情栏 (⌘\\)").
-				OnClick(func() { a.ToggleInspector() }).
-				Style(s.Padding(6, 8), s.When(a.showInspector, s.Background(thingsRowSelectedBg))).
-				Children(func() {
-					ui.Icon(iconPanelRight).Style(s.Width(15), s.Height(15))
+			if !compact {
+				ui.PrimaryButton("+ 新建日程").OnClick(func() {
+					a.openNewEventModal(a.calFocusDate.Peek().Format("2006-01-02"), "18:00", "20:00", false)
 				})
+				ui.Button("").
+					Label("切换详情栏").
+					Tooltip("显示 / 隐藏右侧详情栏 (⌘\\)").
+					OnClick(func() { a.ToggleInspector() }).
+					Style(s.Padding(6, 8), s.When(a.showInspector, s.Background(thingsRowSelectedBg))).
+					Children(func() {
+						ui.Icon(iconPanelRight).Style(s.Width(15), s.Height(15))
+					})
+			}
 		})
 
 		// Layer Toggles explaining orthogonal semantics
-		ui.Row().Style(s.Padding(8, 18), s.Gap(14), s.Align(s.Center), s.Background(s.Palette.Surface), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-			ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+		layerStyle := s.Of(s.Padding(8, 18), s.Gap(14), s.Align(s.Center), s.Background(s.Palette.Surface), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
+		if compact {
+			layerStyle = s.Of(s.Width(s.Fill), s.Overflow(s.ScrollX), s.Padding(8, 12), s.Gap(10), s.Align(s.Center), s.Background(s.Palette.Surface), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border), s.NoShrink(true))
+		}
+		ui.Row().Style(layerStyle).Children(func() {
+			ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(thingsCoral))
 				ui.Toggle(a.showEvents, "个人日程 Event（无完成状态）")
 			})
-			ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(thingsGreen))
 				ui.Toggle(a.showTimeBlocks, "时间块 Time-Block（任务排期）")
 			})
-			ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(s.Palette.Warning))
 				ui.Toggle(a.showDueTasks, "截止待办 Due（状态驱动）")
 			})
-			ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(thingsSubAccent))
 				ui.Toggle(a.showSubEvents, "外部订阅 ICS（只读缓存）")
 			})
 		})
 
-		// Split: Left Task Backlog Dock | Right Interactive Day/Week Timeline
-		ui.Split(a.calDockWidth,
-			func() { a.calendarTaskPoolDock(c) },
-			func() { a.calendarTimelineArea(c) },
-		).Reset(220).Limits(ui.SplitLimits{FirstMin: 170, SecondMin: 420}).Style(s.Grow(1), s.Width(s.Fill))
+		if compact {
+			ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+				a.calendarTimelineArea(c)
+			})
+		} else {
+			// Split: Left Task Backlog Dock | Right Interactive Day/Week Timeline
+			ui.Split(a.calDockWidth,
+				func() { a.calendarTaskPoolDock(c) },
+				func() { a.calendarTimelineArea(c) },
+			).Reset(220).Limits(ui.SplitLimits{FirstMin: 170, SecondMin: 420}).Style(s.Grow(1), s.Width(s.Fill))
+		}
 	})
 }
 
 func (a *App) calendarTaskPoolDock(c *ui.Context) {
-	ui.Column().Style(s.Height(s.Fill), s.Background(s.Palette.Surface), s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+	compact := isCompactViewportPeek(c)
+	dockStyle := s.Of(s.Height(s.Fill), s.Background(s.Palette.Surface), s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border))
+	if compact {
+		dockStyle = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.BorderWidth(0))
+	}
+	ui.Column().Style(dockStyle).Children(func() {
 		ui.Column().Style(s.Padding(10, 12), s.Gap(2), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 			ui.Text("待排期任务池").Style(s.FontSize(13), s.FontWeight(s.Semibold))
 			ui.Text("拖拽任务到时间轴任意整刻，或点「+ 排期」创建 Time-Block").Style(mutedSmallStyle)
@@ -302,9 +330,10 @@ func (a *App) calendarTaskPoolDock(c *ui.Context) {
 					ui.Row().
 						Drag(t).
 						OnClick(func() {
-							a.selectedEventID.Set("")
-							a.selectedTaskID.Set(t.ID)
-							a.RefreshAll()
+							if compact {
+								a.mobilePoolSheetOpen.Set(false)
+							}
+							a.SelectTaskAndReveal(c, t.ID)
 						}).
 						Style(s.Padding(8), s.Gap(6), s.Align(s.Center), s.Radius(6), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(s.Palette.Background)).
 						Children(func() {
@@ -316,6 +345,9 @@ func (a *App) calendarTaskPoolDock(c *ui.Context) {
 							})
 							ui.Button("+ 排期").Label("排期 " + t.Title).OnClick(func() {
 								a.scheduleTimeBlockAt(c, t, a.calFocusDate.Peek().Format("2006-01-02"), 14*60, 15*60)
+								if compact {
+									a.mobilePoolSheetOpen.Set(false)
+								}
 							}).Style(s.Padding(2, 6), s.FontSize(11))
 						})
 				})
@@ -602,22 +634,18 @@ func (a *App) attachTimeBlockContextMenu(c *ui.Context, el ui.Element, tbw engin
 	})
 }
 
-func (a *App) selectTimelineBlock(blk timelineBlock) {
+func (a *App) selectTimelineBlock(c *ui.Context, blk timelineBlock) {
 	switch blk.Kind {
 	case blockKindEvent:
 		if blk.EventOcc == nil {
 			return
 		}
-		a.selectedTaskID.Set("")
-		a.selectedEventID.Set(blk.EventOcc.EventID)
-		a.RefreshAll()
+		a.SelectEventAndReveal(c, blk.EventOcc.EventID)
 	case blockKindTimeBlock:
 		if blk.TimeBlock == nil {
 			return
 		}
-		a.selectedEventID.Set("")
-		a.selectedTaskID.Set(blk.TimeBlock.TimeBlock.TaskID)
-		a.RefreshAll()
+		a.SelectTaskAndReveal(c, blk.TimeBlock.TimeBlock.TaskID)
 	}
 }
 
@@ -683,7 +711,7 @@ func (a *App) timelineBlockPointerHandler(
 			a.calDragPreview.Set(nil)
 
 			if !wasMoved {
-				a.selectTimelineBlock(blk)
+				a.selectTimelineBlock(c, blk)
 				return
 			}
 			deltaMin := snapDeltaMinutes(dy, timelineHourHeight, timelineSnapMinutes)
@@ -888,9 +916,7 @@ func (a *App) calendarTimelineArea(c *ui.Context) {
 										}
 										pill := ui.Row().
 											OnClick(func() {
-												a.selectedTaskID.Set("")
-												a.selectedEventID.Set(occCopy.EventID)
-												a.RefreshAll()
+												a.SelectEventAndReveal(c, occCopy.EventID)
 											}).
 											Style(pillAttrs...)
 										a.attachEventOccurrenceContextMenu(c, pill, occCopy, nil)
@@ -930,9 +956,7 @@ func (a *App) calendarTimelineArea(c *ui.Context) {
 										}
 										ui.Row().
 											OnClick(func() {
-												a.selectedEventID.Set("")
-												a.selectedTaskID.Set(dtCopy.ID)
-												a.RefreshAll()
+												a.SelectTaskAndReveal(c, dtCopy.ID)
 											}).
 											Style(cardAttrs...).
 											Children(func() {
@@ -1518,9 +1542,7 @@ func (a *App) calendarMonthGrid(
 						}
 						chip := ui.Row().
 							OnClick(func() {
-								a.selectedTaskID.Set("")
-								a.selectedEventID.Set(occCopy.EventID)
-								a.RefreshAll()
+								a.SelectEventAndReveal(c, occCopy.EventID)
 							}).
 							Style(chipAttrs...)
 						a.attachEventOccurrenceContextMenu(c, chip, occCopy, nil)
@@ -1567,9 +1589,7 @@ func (a *App) calendarMonthGrid(
 						}
 						chip := ui.Row().
 							OnClick(func() {
-								a.selectedEventID.Set("")
-								a.selectedTaskID.Set(tbCopy.TimeBlock.TaskID)
-								a.RefreshAll()
+								a.SelectTaskAndReveal(c, tbCopy.TimeBlock.TaskID)
 							}).
 							Style(chipAttrs...)
 						a.attachTimeBlockContextMenu(c, chip, tbCopy, nil)
@@ -1613,9 +1633,7 @@ func (a *App) calendarMonthGrid(
 						}
 						ui.Row().
 							OnClick(func() {
-								a.selectedEventID.Set("")
-								a.selectedTaskID.Set(dtCopy.ID)
-								a.RefreshAll()
+								a.SelectTaskAndReveal(c, dtCopy.ID)
 							}).
 							Style(chipAttrs...).
 							Children(func() {

@@ -102,9 +102,8 @@ func (a *App) runPaletteCommand(c *ui.Context, id string) {
 	case strings.HasPrefix(id, "task:"):
 		taskID := strings.TrimPrefix(id, "task:")
 		a.navID.Set("all")
-		a.selectedEventID.Set("")
-		a.selectedTaskID.Set(taskID)
 		a.RefreshAll()
+		a.SelectTaskAndReveal(c, taskID)
 	case id == "act:new_task":
 		if a.navID.Peek() == "calendar" || a.navID.Peek() == "completed" {
 			a.navID.Set("today")
@@ -121,6 +120,12 @@ func (a *App) runPaletteCommand(c *ui.Context, id string) {
 	case id == "act:new_tag":
 		a.showNewTagModal.Set(true)
 	case id == "act:toggle_inspector":
+		if isCompactViewportPeek(c) {
+			if a.selectedTaskID.Peek() != "" || a.selectedEventID.Peek() != "" {
+				a.mobileInspectorOpen.Set(!a.mobileInspectorOpen.Peek())
+			}
+			return
+		}
 		a.ToggleInspector()
 	case id == "act:sync":
 		a.RunSync(c, func(stats engine.SyncStats, err error) {
