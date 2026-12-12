@@ -258,9 +258,15 @@ func (a *App) taskInspector(c *ui.Context, t engine.Task) {
 		}
 	}
 
-	// Eligible explicit prerequisites for dropdown
+	// Eligible explicit prerequisites for dropdown (strictly same-scope)
 	eligible := graph.EligiblePrerequisites(t.ID)
-	depPlaceholder := "选择要添加的前置任务…"
+	isSubtask := t.ParentID != nil && *t.ParentID != ""
+	depPlaceholder := "选择同清单/项目内的前置任务…"
+	depScopeHint := "仅支持同一清单/项目内的其他父任务"
+	if isSubtask {
+		depPlaceholder = "选择同父任务下的前置子任务…"
+		depScopeHint = "仅支持同一个父任务下的其他子任务"
+	}
 	depLabels := []string{depPlaceholder}
 	depLabelToID := map[string]string{}
 	titleCounts := map[string]int{}
@@ -275,9 +281,6 @@ func (a *App) taskInspector(c *ui.Context, t engine.Task) {
 				shortID = shortID[:6]
 			}
 			lbl = fmt.Sprintf("%s (%s)", cand.Title, shortID)
-		}
-		if p, ok := graph.Parent(cand.ID); ok {
-			lbl = fmt.Sprintf("%s · [%s]", lbl, p.Title)
 		}
 		depLabels = append(depLabels, lbl)
 		depLabelToID[lbl] = cand.ID
@@ -648,6 +651,7 @@ func (a *App) taskInspector(c *ui.Context, t engine.Task) {
 							Style(s.Width(s.Fill))
 					})
 				}
+				ui.Text(depScopeHint).Style(mutedSmallStyle)
 
 				// Dependents waiting on this task
 				if len(dependentEntries) > 0 {

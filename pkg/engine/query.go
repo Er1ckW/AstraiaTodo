@@ -287,9 +287,13 @@ func (e *Engine) GetAllTaskDependencies() ([]TaskDependency, error) {
 	return out, rows.Err()
 }
 
-// GetTaskPrerequisites returns all non-deleted explicit prerequisite tasks for taskID.
+// GetTaskPrerequisites returns all non-deleted in-scope explicit prerequisite tasks for taskID.
 func (e *Engine) GetTaskPrerequisites(taskID string) ([]Task, error) {
-	return e.queryTasks(
+	task, err := e.GetTask(taskID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := e.queryTasks(
 		`SELECT t.id, t.list_id, t.parent_id, t.title, t.notes, t.status, t.priority, t.sort_key,
 		        t.start_date, t.due_date, t.due_time, t.timezone, t.completed_at,
 		        t.is_template, t.series_id, t.occurrence_key, t.rrule, t.rrule_mode, t.ext_json, t.deleted
@@ -298,11 +302,25 @@ func (e *Engine) GetTaskPrerequisites(taskID string) ([]Task, error) {
 		 WHERE d.task_id = ? AND d.deleted = 0 AND t.deleted = 0
 		 ORDER BY t.sort_key ASC, t.id ASC`, taskID,
 	)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Task, 0, len(raw))
+	for _, dep := range raw {
+		if TasksShareDependencyScope(task, dep) {
+			out = append(out, dep)
+		}
+	}
+	return out, nil
 }
 
-// GetTaskDependents returns all non-deleted tasks explicitly waiting on taskID.
+// GetTaskDependents returns all non-deleted in-scope tasks explicitly waiting on taskID.
 func (e *Engine) GetTaskDependents(taskID string) ([]Task, error) {
-	return e.queryTasks(
+	task, err := e.GetTask(taskID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := e.queryTasks(
 		`SELECT t.id, t.list_id, t.parent_id, t.title, t.notes, t.status, t.priority, t.sort_key,
 		        t.start_date, t.due_date, t.due_time, t.timezone, t.completed_at,
 		        t.is_template, t.series_id, t.occurrence_key, t.rrule, t.rrule_mode, t.ext_json, t.deleted
@@ -311,6 +329,16 @@ func (e *Engine) GetTaskDependents(taskID string) ([]Task, error) {
 		 WHERE d.depends_on_id = ? AND d.deleted = 0 AND t.deleted = 0
 		 ORDER BY t.sort_key ASC, t.id ASC`, taskID,
 	)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Task, 0, len(raw))
+	for _, dep := range raw {
+		if TasksShareDependencyScope(dep, task) {
+			out = append(out, dep)
+		}
+	}
+	return out, nil
 }
 
 // GetEffectiveBlockers returns all currently unresolved (todo/doing) direct prerequisites

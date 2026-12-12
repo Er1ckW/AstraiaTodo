@@ -556,7 +556,7 @@ func (e *Engine) ConvertTaskToRecurring(
 		}
 		var deps []depRow
 		if rows, qErr := tx.Query(
-			`SELECT id, task_id, depends_on_task_id FROM task_dependencies WHERE deleted = 0 AND (task_id = ? OR depends_on_task_id = ?)`,
+			`SELECT id, task_id, depends_on_id FROM task_dependencies WHERE deleted = 0 AND (task_id = ? OR depends_on_id = ?)`,
 			src.ID, src.ID,
 		); qErr == nil {
 			for rows.Next() {
@@ -618,7 +618,7 @@ func (e *Engine) ConvertTaskToRecurring(
 				newID := protocol.TaskDependencyID(newTaskID, newDepID)
 				changes = append(changes,
 					localFieldChange{protocol.EntityTaskDependency, newID, "task_id", newTaskID},
-					localFieldChange{protocol.EntityTaskDependency, newID, "depends_on_task_id", newDepID},
+					localFieldChange{protocol.EntityTaskDependency, newID, "depends_on_id", newDepID},
 					localFieldChange{protocol.EntityTaskDependency, newID, protocol.FieldDeleted, false},
 				)
 			}
@@ -728,8 +728,14 @@ func (e *Engine) UpdateListFields(listID string, fields map[string]any) error {
 	return e.UpdateEntityFields(protocol.EntityList, listID, fields)
 }
 
+// UpdateTaskFields applies a set of named field mutations on an existing task in one atomic transaction.
+// When list_id is updated on a parent task, non-deleted descendants automatically follow into the same list.
+// When list_id or parent_id changes, any explicit task_dependencies that violate ValidateTaskDependencyScope
+// are automatically soft-deleted in the same transaction.
 func (e *Engine) UpdateTaskFields(taskID string, fields map[string]any) error {
-	if listVal, hasList := fields["list_id"]; hasList {
+	listVal, hasList := fields["list_id"]
+	_, hasParent := fields["parent_id"]
+	if hasList || hasParent {
 		return e.withTx(func(tx *sql.Tx) error {
 			var changes []localFieldChange
 			for f, v := range fields {
@@ -740,25 +746,85 @@ func (e *Engine) UpdateTaskFields(taskID string, fields map[string]any) error {
 					Value:      v,
 				})
 			}
-			subtree, err := collectSubtreeTx(tx, taskID)
-			if err != nil {
+			affectedIDs := []string{taskID}
+			if hasList {
+				subtree, err := collectSubtreeTx(tx, taskID)
+				if err != nil {
+					return err
+				}
+				for _, desc := range subtree {
+					if desc.ID == taskID {
+						continue
+					}
+					affectedIDs = append(affectedIDs, desc.ID)
+					changes = append(changes, localFieldChange{
+						EntityType: protocol.EntityTask,
+						EntityID:   desc.ID,
+						Field:      "list_id",
+						Value:      listVal,
+					})
+				}
+			}
+			if err := e.applyLocalFieldChanges(tx, changes); err != nil {
 				return err
 			}
-			for _, desc := range subtree {
-				if desc.ID == taskID {
-					continue
-				}
-				changes = append(changes, localFieldChange{
-					EntityType: protocol.EntityTask,
-					EntityID:   desc.ID,
-					Field:      "list_id",
-					Value:      listVal,
-				})
-			}
-			return e.applyLocalFieldChanges(tx, changes)
+			return e.pruneOutOfScopeDependenciesTx(tx, affectedIDs)
 		})
 	}
 	return e.UpdateEntityFields(protocol.EntityTask, taskID, fields)
+}
+
+// pruneOutOfScopeDependenciesTx soft-deletes any active explicit task_dependencies touching
+// affectedTaskIDs that no longer satisfy ValidateTaskDependencyScope.
+func (e *Engine) pruneOutOfScopeDependenciesTx(tx *sql.Tx, affectedTaskIDs []string) error {
+	if len(affectedTaskIDs) == 0 {
+		return nil
+	}
+	seenEdge := make(map[string]bool)
+	var pruneChanges []localFieldChange
+	for _, tid := range affectedTaskIDs {
+		rows, err := tx.Query(
+			`SELECT id, task_id, depends_on_id FROM task_dependencies
+			 WHERE deleted = 0 AND (task_id = ? OR depends_on_id = ?)`,
+			tid, tid,
+		)
+		if err != nil {
+			return err
+		}
+		type depEdgeRow struct{ id, taskID, depID string }
+		var edges []depEdgeRow
+		for rows.Next() {
+			var ed depEdgeRow
+			if err := rows.Scan(&ed.id, &ed.taskID, &ed.depID); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			edges = append(edges, ed)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, ed := range edges {
+			if seenEdge[ed.id] {
+				continue
+			}
+			seenEdge[ed.id] = true
+			t, errT := getTaskTx(tx, ed.taskID)
+			d, errD := getTaskTx(tx, ed.depID)
+			if errT != nil || errD != nil || t.Deleted || d.Deleted || ValidateTaskDependencyScope(t, d) != nil {
+				pruneChanges = append(pruneChanges, localFieldChange{
+					EntityType: protocol.EntityTaskDependency,
+					EntityID:   ed.id,
+					Field:      protocol.FieldDeleted,
+					Value:      true,
+				})
+			}
+		}
+	}
+	if len(pruneChanges) == 0 {
+		return nil
+	}
+	return e.applyLocalFieldChanges(tx, pruneChanges)
 }
 
 // SetTaskSequential toggles sequential subtask execution (1->2->3) on a parent task via ext.astraia.sequential.
@@ -847,7 +913,7 @@ func effectiveBlockersTx(tx *sql.Tx, taskID string, excludeSet map[string]bool) 
 			_ = rows.Close()
 			return nil, err
 		}
-		if excludeSet[dep.ID] || seen[dep.ID] || !isTaskUnresolved(dep) {
+		if excludeSet[dep.ID] || seen[dep.ID] || !isTaskUnresolved(dep) || !TasksShareDependencyScope(t, dep) {
 			continue
 		}
 		seen[dep.ID] = true
@@ -1017,11 +1083,16 @@ func (e *Engine) AddTaskDependency(taskID, dependsOnID string) (TaskDependency, 
 	id := protocol.TaskDependencyID(taskID, dependsOnID)
 	dep := TaskDependency{ID: id, TaskID: taskID, DependsOnID: dependsOnID}
 	err := e.withTx(func(tx *sql.Tx) error {
-		if t, err := getTaskTx(tx, taskID); err != nil || t.Deleted {
+		t, err := getTaskTx(tx, taskID)
+		if err != nil || t.Deleted {
 			return fmt.Errorf("目标任务不存在")
 		}
-		if d, err := getTaskTx(tx, dependsOnID); err != nil || d.Deleted {
+		d, err := getTaskTx(tx, dependsOnID)
+		if err != nil || d.Deleted {
 			return fmt.Errorf("前置任务不存在")
+		}
+		if err := ValidateTaskDependencyScope(t, d); err != nil {
+			return err
 		}
 		rel, err := isAncestorOrDescendantTx(tx, taskID, dependsOnID)
 		if err != nil {

@@ -71,7 +71,7 @@ func BuildTaskGraph(allTasks []engine.Task, allDeps []engine.TaskDependency) *Ta
 		}
 		task, okT := g.ByID[d.TaskID]
 		dep, okD := g.ByID[d.DependsOnID]
-		if !okT || !okD {
+		if !okT || !okD || !engine.TasksShareDependencyScope(task, dep) {
 			continue
 		}
 		edgeKey := d.TaskID + ":" + d.DependsOnID
@@ -534,18 +534,25 @@ func (g *TaskGraph) wouldCreateCycle(taskID, dependsOnID string) bool {
 }
 
 // EligiblePrerequisites returns non-deleted tasks that can validly be added as an
-// explicit prerequisite of taskID (excluding self, existing explicit prereqs,
-// ancestors/descendants, and anything that would form a dependency cycle).
+// explicit prerequisite of taskID:
+//  1. Subtasks may only depend on other direct subtasks under the same parent_id.
+//  2. Top-level tasks may only depend on other top-level tasks in the same list/project (or Inbox).
+//
+// Also excludes self, existing explicit prereqs, ancestors/descendants, and anything that would form a cycle.
 func (g *TaskGraph) EligiblePrerequisites(taskID string) []engine.Task {
 	if g == nil {
 		return nil
 	}
-	if _, ok := g.ByID[taskID]; !ok {
+	task, ok := g.ByID[taskID]
+	if !ok {
 		return nil
 	}
 	var out []engine.Task
 	for _, cand := range g.ByID {
 		if cand.ID == taskID {
+			continue
+		}
+		if !engine.TasksShareDependencyScope(task, cand) {
 			continue
 		}
 		if g.DepEdgeSet[taskID+":"+cand.ID] {

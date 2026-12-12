@@ -870,23 +870,40 @@ func TestSequentialSubtasksAndParentCascadeCompletion(t *testing.T) {
 		t.Fatalf("expected c2 blocked by 洗手, got %v", err)
 	}
 
-	// External blocker on descendant c2 must block parent cascade completion
-	extBlocker, err := eng.CreateTask(Task{Title: "做完饭"})
+	// Subtask cannot depend on a top-level task (Rule 1: subtasks only depend on siblings under the same parent)
+	inboxBlocker, err := eng.CreateTask(Task{Title: "买菜(收件箱)"})
 	if err != nil {
-		t.Fatalf("CreateTask extBlocker: %v", err)
+		t.Fatalf("CreateTask inboxBlocker: %v", err)
 	}
-	if _, err := eng.AddTaskDependency(c2.ID, extBlocker.ID); err != nil {
-		t.Fatalf("AddTaskDependency c2->extBlocker: %v", err)
+	if _, err := eng.AddTaskDependency(c2.ID, inboxBlocker.ID); err == nil {
+		t.Fatalf("expected subtask->top-level dependency rejected")
+	}
+	// Grandchild cannot depend on uncle c1 (different parent_id)
+	if _, err := eng.AddTaskDependency(grandchild.ID, c1.ID); err == nil {
+		t.Fatalf("expected cross-parent subtask dependency rejected")
+	}
+	// Parent in lifeList cannot depend on top-level task in Inbox (Rule 2: same list/project only)
+	if _, err := eng.AddTaskDependency(parent.ID, inboxBlocker.ID); err == nil {
+		t.Fatalf("expected cross-list parent dependency rejected")
+	}
+
+	// Same-list top-level blocker on parent blocks parent cascade completion
+	sameListBlocker, err := eng.CreateTask(Task{Title: "做完饭", ListID: &lifeList.ID})
+	if err != nil {
+		t.Fatalf("CreateTask sameListBlocker: %v", err)
+	}
+	if _, err := eng.AddTaskDependency(parent.ID, sameListBlocker.ID); err != nil {
+		t.Fatalf("AddTaskDependency parent->sameListBlocker: %v", err)
 	}
 	if _, err := eng.CompleteTask(parent.ID, now); err == nil {
-		t.Fatalf("expected parent cascade completion blocked by external blocker on child c2")
-	} else if be, ok := AsBlockedError(err); !ok || len(be.Blockers) != 1 || be.Blockers[0].ID != extBlocker.ID {
+		t.Fatalf("expected parent cascade completion blocked by same-list top-level blocker")
+	} else if be, ok := AsBlockedError(err); !ok || len(be.Blockers) != 1 || be.Blockers[0].ID != sameListBlocker.ID {
 		t.Fatalf("expected parent blocked by 做完饭, got %v", err)
 	}
 
-	// Complete external blocker -> parent cascade completion now succeeds atomically for whole subtree
-	if _, err := eng.CompleteTask(extBlocker.ID, now); err != nil {
-		t.Fatalf("CompleteTask extBlocker: %v", err)
+	// Complete same-list blocker -> parent cascade completion now succeeds atomically for whole subtree
+	if _, err := eng.CompleteTask(sameListBlocker.ID, now); err != nil {
+		t.Fatalf("CompleteTask sameListBlocker: %v", err)
 	}
 	if _, err := eng.CompleteTask(parent.ID, now); err != nil {
 		t.Fatalf("CompleteTask parent cascade: %v", err)
@@ -906,6 +923,109 @@ func TestSequentialSubtasksAndParentCascadeCompletion(t *testing.T) {
 	gotC1, _ := eng.GetTask(c1.ID)
 	if gotParent.Status != "todo" || gotC1.Status != "done" {
 		t.Fatalf("expected only parent reopened (got parent=%s c1=%s)", gotParent.Status, gotC1.Status)
+	}
+}
+
+func TestTaskDependencyScopeRulesAndAutoPruning(t *testing.T) {
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	eng, err := Open(":memory:", Options{ClientID: "scopenode1", Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	workList, _ := eng.CreateList(List{Title: "工作"})
+	lifeList, _ := eng.CreateList(List{Title: "生活"})
+
+	p1, _ := eng.CreateTask(Task{Title: "工作项目A", ListID: &workList.ID})
+	p2, _ := eng.CreateTask(Task{Title: "工作项目B", ListID: &workList.ID})
+	pLife, _ := eng.CreateTask(Task{Title: "生活项目C", ListID: &lifeList.ID})
+	pInbox1, _ := eng.CreateTask(Task{Title: "收件箱任务1"})
+	pInbox2, _ := eng.CreateTask(Task{Title: "收件箱任务2"})
+
+	subA1, _ := eng.CreateTask(Task{Title: "A-子1", ParentID: &p1.ID})
+	subA2, _ := eng.CreateTask(Task{Title: "A-子2", ParentID: &p1.ID})
+	subB1, _ := eng.CreateTask(Task{Title: "B-子1", ParentID: &p2.ID})
+	grandA1, _ := eng.CreateTask(Task{Title: "A-孙1", ParentID: &subA1.ID})
+	grandA2, _ := eng.CreateTask(Task{Title: "A-孙2", ParentID: &subA1.ID})
+
+	// Rule 1: Subtask prerequisites strictly limited to direct siblings under same parent
+	if _, err := eng.AddTaskDependency(subA2.ID, subA1.ID); err != nil {
+		t.Fatalf("expected same-parent sibling dep allowed: %v", err)
+	}
+	if _, err := eng.AddTaskDependency(grandA2.ID, grandA1.ID); err != nil {
+		t.Fatalf("expected same-parent grandchild sibling dep allowed: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		a, b string
+	}{
+		{"subtask->cousin", subA2.ID, subB1.ID},
+		{"subtask->topLevelSameList", subA2.ID, p2.ID},
+		{"subtask->grandchild", subA2.ID, grandA1.ID},
+		{"grandchild->uncle", grandA1.ID, subA2.ID},
+		{"topLevel->subtaskSameList", p2.ID, subA1.ID},
+		{"topLevel->otherListTopLevel", p2.ID, pLife.ID},
+		{"topLevel->inboxTopLevel", p2.ID, pInbox1.ID},
+		{"inbox->listTopLevel", pInbox1.ID, p1.ID},
+	} {
+		if _, err := eng.AddTaskDependency(tc.a, tc.b); err == nil {
+			t.Fatalf("%s: expected dependency rejected by scope rules", tc.name)
+		}
+	}
+
+	// Rule 2: Top-level prerequisites allowed within same list or both in Inbox
+	if _, err := eng.AddTaskDependency(p2.ID, p1.ID); err != nil {
+		t.Fatalf("expected same-list top-level dep allowed: %v", err)
+	}
+	if _, err := eng.AddTaskDependency(pInbox2.ID, pInbox1.ID); err != nil {
+		t.Fatalf("expected same-inbox top-level dep allowed: %v", err)
+	}
+
+	// Moving p1 to lifeList must prune p2->p1 (now cross-list), while PRESERVING subA2->subA1 & grandA2->grandA1!
+	if err := eng.UpdateTaskFields(p1.ID, map[string]any{"list_id": lifeList.ID}); err != nil {
+		t.Fatalf("move p1 to lifeList: %v", err)
+	}
+	if prereqs, _ := eng.GetTaskPrerequisites(p2.ID); len(prereqs) != 0 {
+		t.Fatalf("expected cross-list edge p2->p1 auto-pruned, got %+v", prereqs)
+	}
+	if prereqs, _ := eng.GetTaskPrerequisites(subA2.ID); len(prereqs) != 1 || prereqs[0].ID != subA1.ID {
+		t.Fatalf("expected internal sibling edge subA2->subA1 preserved after parent move, got %+v", prereqs)
+	}
+	if prereqs, _ := eng.GetTaskPrerequisites(grandA2.ID); len(prereqs) != 1 || prereqs[0].ID != grandA1.ID {
+		t.Fatalf("expected internal grandchild edge grandA2->grandA1 preserved after parent move, got %+v", prereqs)
+	}
+
+	// Promoting subA2 to top-level (Shift+Tab / drag promote) must auto-prune subA2->subA1
+	if err := eng.UpdateTaskFields(subA2.ID, map[string]any{"parent_id": nil}); err != nil {
+		t.Fatalf("promote subA2: %v", err)
+	}
+	if prereqs, _ := eng.GetTaskPrerequisites(subA2.ID); len(prereqs) != 0 {
+		t.Fatalf("expected promoted subtask edge subA2->subA1 auto-pruned, got %+v", prereqs)
+	}
+
+	// Indenting pInbox2 under pInbox1 (Tab) must auto-prune pInbox2->pInbox1
+	if err := eng.UpdateTaskFields(pInbox2.ID, map[string]any{"parent_id": pInbox1.ID}); err != nil {
+		t.Fatalf("indent pInbox2 under pInbox1: %v", err)
+	}
+	if prereqs, _ := eng.GetTaskPrerequisites(pInbox2.ID); len(prereqs) != 0 {
+		t.Fatalf("expected indented task edge pInbox2->pInbox1 auto-pruned, got %+v", prereqs)
+	}
+
+	// Concurrent remote out-of-scope dependency edge must NOT block CompleteTask
+	staleEdgeID := protocol.TaskDependencyID(p2.ID, pLife.ID)
+	if _, err := eng.ApplyRemoteChanges([]protocol.Change{
+		{EntityType: protocol.EntityTaskDependency, EntityID: staleEdgeID, Field: "task_id", Value: json.RawMessage(`"` + p2.ID + `"`), HLC: "2026-12-14T10:05:00.000Z-0000-nodezzzz"},
+		{EntityType: protocol.EntityTaskDependency, EntityID: staleEdgeID, Field: "depends_on_id", Value: json.RawMessage(`"` + pLife.ID + `"`), HLC: "2026-12-14T10:05:00.000Z-0000-nodezzzz"},
+		{EntityType: protocol.EntityTaskDependency, EntityID: staleEdgeID, Field: protocol.FieldDeleted, Value: json.RawMessage(`false`), HLC: "2026-12-14T10:05:00.000Z-0000-nodezzzz"},
+	}); err != nil {
+		t.Fatalf("ApplyRemoteChanges stale cross-list edge: %v", err)
+	}
+	if blockers, _ := eng.GetEffectiveBlockers(p2.ID); len(blockers) != 0 {
+		t.Fatalf("expected out-of-scope remote edge ignored by GetEffectiveBlockers, got %+v", blockers)
+	}
+	if _, err := eng.CompleteTask(p2.ID, now); err != nil {
+		t.Fatalf("expected CompleteTask(p2) not blocked by out-of-scope remote edge: %v", err)
 	}
 }
 

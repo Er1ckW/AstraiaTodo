@@ -178,6 +178,37 @@ type TaskDependency struct {
 	Deleted     bool   `json:"deleted"`
 }
 
+func taskOptString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+// ValidateTaskDependencyScope enforces strict prerequisite scope rules:
+//  1. A subtask (parent_id != "") may only depend on another direct subtask under the exact same parent_id.
+//  2. A top-level task (parent_id == "") may only depend on another top-level task in the exact same list/project
+//     (including Inbox when both have an empty list_id).
+func ValidateTaskDependencyScope(task, dependsOn Task) error {
+	tParent := taskOptString(task.ParentID)
+	dParent := taskOptString(dependsOn.ParentID)
+	if tParent != "" {
+		if dParent != tParent {
+			return errors.New("子任务的前置任务只能是同一个父任务下的其他子任务")
+		}
+		return nil
+	}
+	if dParent != "" || taskOptString(task.ListID) != taskOptString(dependsOn.ListID) {
+		return errors.New("父任务的前置任务只能是同一个清单/项目内的其他父任务")
+	}
+	return nil
+}
+
+// TasksShareDependencyScope reports whether dependsOn can validly serve as a prerequisite of task.
+func TasksShareDependencyScope(task, dependsOn Task) bool {
+	return ValidateTaskDependencyScope(task, dependsOn) == nil
+}
+
 // BlockedError is returned by CompleteTask when one or more prerequisite tasks are not yet completed.
 type BlockedError struct {
 	TaskID   string
