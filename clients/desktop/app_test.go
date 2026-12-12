@@ -875,10 +875,17 @@ func TestDesktopCollapsibleInspectorAndTodayEvents(t *testing.T) {
 		t.Fatalf("expected Today Event above Today Task: okE=%v(%+v) okT=%v(%+v)", okE, evRect, okT, taskRect)
 	}
 
-	// Right inspector visible initially; toggle hidden via button -> verify removed and persisted
-	if !tt.HasText("未选中事项") {
-		t.Fatalf("expected right inspector visible initially")
+	// Right inspector starts collapsed by default for a serene list view; open via Cmd+\
+	if tt.HasText("未选中事项") || app.showInspector.Peek() {
+		t.Fatalf("expected right inspector collapsed initially by default")
 	}
+	tt.Key(ui.Cmd, ui.KeyBackslash)
+	tt.Frame()
+	if !tt.HasText("未选中事项") || !app.showInspector.Peek() {
+		t.Fatalf("expected inspector opened after Cmd+\\")
+	}
+
+	// Hide via button -> verify removed and persisted
 	if err := tt.Click("隐藏详情栏"); err != nil {
 		t.Fatalf("click 隐藏详情栏: %v", err)
 	}
@@ -891,11 +898,16 @@ func TestDesktopCollapsibleInspectorAndTodayEvents(t *testing.T) {
 		t.Fatalf("expected ShowInspector=false persisted, got %+v err=%v", cfgAfter.ShowInspector, err)
 	}
 
-	// Re-open inspector via Cmd+\
+	// Re-open inspector via Cmd+\ and dismiss cleanly with Esc
 	tt.Key(ui.Cmd, ui.KeyBackslash)
 	tt.Frame()
 	if !tt.HasText("未选中事项") || !app.showInspector.Peek() {
 		t.Fatalf("expected inspector restored after Cmd+\\")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if tt.HasText("未选中事项") || app.showInspector.Peek() {
+		t.Fatalf("expected inspector dismissed after Esc")
 	}
 
 	assertNoUntracked(t, tt)
@@ -1310,16 +1322,20 @@ func TestDesktopInlineExpandSubtasksNotesDependenciesAndNarrowInspector(t *testi
 		t.Fatalf("expected expanded inline subtasks with 等待: 张嘴 lock badge, texts=%q", tt.Texts())
 	}
 
-	// Edit inline live-rendering Markdown Notes inside middle pane (auto-saves without needing a Save button)
-	if err := tt.Focus("任务备注: 吃晚饭"); err != nil {
-		t.Fatalf("focus inline notes: %v", err)
+	// Open parent in Inspector Drawer & edit live-rendering Markdown Notes (auto-saves without needing a Save button)
+	if err := tt.Click("吃晚饭"); err != nil {
+		t.Fatalf("click parent 吃晚饭 to open inspector drawer: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Focus("详情任务备注: 吃晚饭"); err != nil {
+		t.Fatalf("focus drawer notes: %v", err)
 	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Type("- [ ] 准备餐具")
 	tt.Frame()
 	savedParent, _ := app.eng.GetTask(parent.ID)
 	if !strings.Contains(savedParent.Notes, "准备餐具") {
-		t.Fatalf("expected inline live-rendering notes auto-persisted, got %q", savedParent.Notes)
+		t.Fatalf("expected drawer live-rendering notes auto-persisted, got %q", savedParent.Notes)
 	}
 
 	// 3. Hard lock: clicking blocked subtask 吃饭 must NOT complete it and must show 前往前置 action
@@ -1335,8 +1351,7 @@ func TestDesktopInlineExpandSubtasksNotesDependenciesAndNarrowInspector(t *testi
 		t.Fatalf("expected toast action 前往前置 when clicking blocked task, texts=%q", tt.Texts())
 	}
 
-	// 4. Click 前往前置 -> focuses first-class subtask 张嘴 in right property inspector with parent breadcrumb,
-	//    and right inspector must NOT duplicate Notes or Subtasks!
+	// 4. Click 前往前置 -> focuses first-class subtask 张嘴 in right Inspector Drawer with clickable parent breadcrumb
 	if err := tt.Click("前往前置"); err != nil {
 		t.Fatalf("click 前往前置 toast action: %v", err)
 	}
@@ -1344,14 +1359,11 @@ func TestDesktopInlineExpandSubtasksNotesDependenciesAndNarrowInspector(t *testi
 	if app.selectedTaskID.Peek() != subOpen.ID {
 		t.Fatalf("expected selectedTaskID=%s after 前往前置, got %s", subOpen.ID, app.selectedTaskID.Peek())
 	}
-	if !tt.HasText("子任务属性") || !tt.HasText("所属父任务") || !tt.HasText("↑ 吃晚饭") {
-		t.Fatalf("expected right inspector showing first-class subtask properties & parent breadcrumb, texts=%q", tt.Texts())
-	}
-	if tt.HasText("备注 (CommonMark)") {
-		t.Fatalf("right inspector must not duplicate Notes section")
+	if !tt.HasText("子任务属性") || !tt.HasText("详情面包屑导航") || !tt.HasText("面包屑跳转: 吃晚饭") {
+		t.Fatalf("expected right inspector showing first-class subtask properties & clickable breadcrumb, texts=%q", tt.Texts())
 	}
 
-	// 5. Complete 张嘴 -> unlocks 吃饭 -> complete parent 吃晚饭 -> cascades atomically to 吃饭!
+	// 5. Complete 张嘴 -> unlocks 吃饭 -> check parent 吃晚饭 (triggers Rule 3 confirm dialog) -> choose cascade!
 	if err := tt.Click("完成任务: 张嘴"); err != nil {
 		t.Fatalf("complete 张嘴: %v", err)
 	}
@@ -1361,6 +1373,13 @@ func TestDesktopInlineExpandSubtasksNotesDependenciesAndNarrowInspector(t *testi
 	}
 	if err := tt.Click("完成任务: 吃晚饭"); err != nil {
 		t.Fatalf("complete parent 吃晚饭: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("包含未完成的子任务") {
+		t.Fatalf("expected Rule 3 parent completion confirmation dialog, texts=%q", tt.Texts())
+	}
+	if err := tt.Click("连带完成所有子任务"); err != nil {
+		t.Fatalf("confirm cascade complete: %v", err)
 	}
 	tt.Frame()
 	gotParentDone, _ := app.eng.GetTask(parent.ID)
@@ -1437,14 +1456,18 @@ func TestDesktopIMEInExpandedTaskLiveMarkdownAndRecurringSubtask(t *testing.T) {
 	tt := ui.NewTester(app.View, 1280, 840)
 	defer tt.Close()
 
-	// Expand 喝水计划
+	// Expand 喝水计划 in middle pane & open it in Inspector Drawer
 	if err := tt.Click("展开任务: 喝水计划"); err != nil {
 		t.Fatalf("expand parent: %v", err)
 	}
 	tt.Frame()
+	if err := tt.Click("喝水计划"); err != nil {
+		t.Fatalf("open parent in inspector drawer: %v", err)
+	}
+	tt.Frame()
 
-	// 1. Verify IME composition & live-rendering Markdown auto-save inside expanded Notes (richtext.Editor)
-	if err := tt.Focus("任务备注: 喝水计划"); err != nil {
+	// 1. Verify IME composition & live-rendering Markdown auto-save inside Inspector Drawer Notes (richtext.Editor)
+	if err := tt.Focus("详情任务备注: 喝水计划"); err != nil {
 		t.Fatalf("focus live markdown notes: %v", err)
 	}
 	active, noIME := tt.TextInputActive()
@@ -1456,7 +1479,7 @@ func TestDesktopIMEInExpandedTaskLiveMarkdownAndRecurringSubtask(t *testing.T) {
 	if app.selectedTaskID.Peek() == distractor.ID {
 		t.Fatalf("outer ui.List typeAhead hijacked printable key and jumped to distractor!")
 	}
-	if !tt.Focused("任务备注: 喝水计划") {
+	if !tt.Focused("详情任务备注: 喝水计划") {
 		t.Fatalf("expected live markdown notes to retain focus after printable key")
 	}
 	// Simulate Chinese IME composition + commit with Markdown heading & checklist
@@ -1476,14 +1499,14 @@ func TestDesktopIMEInExpandedTaskLiveMarkdownAndRecurringSubtask(t *testing.T) {
 	}
 
 	// Verify subtle raw Markdown source toggle works both ways
-	if err := tt.Click("切换备注源码: 喝水计划"); err != nil {
+	if err := tt.Click("切换详情备注模式: 喝水计划"); err != nil {
 		t.Fatalf("toggle raw markdown mode: %v", err)
 	}
 	tt.Frame()
-	if _, ok := tt.Find("任务备注源码: 喝水计划"); !ok {
+	if _, ok := tt.Find("详情备注源码: 喝水计划"); !ok {
 		t.Fatalf("expected raw markdown source editor visible after toggle")
 	}
-	if err := tt.Click("切换备注源码: 喝水计划"); err != nil {
+	if err := tt.Click("切换详情备注模式: 喝水计划"); err != nil {
 		t.Fatalf("toggle back to live markdown mode: %v", err)
 	}
 	tt.Frame()

@@ -425,6 +425,39 @@ func (e *Engine) GetTagsForTask(taskID string) ([]Tag, error) {
 	return out, rows.Err()
 }
 
+// GetAllTaskTagMap returns all active tags grouped by task_id in a single SQL query.
+func (e *Engine) GetAllTaskTagMap() (map[string][]Tag, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rows, err := e.db.Query(
+		`SELECT tt.task_id, t.id, t.name, t.color, t.ext_json, t.deleted
+		 FROM task_tags tt
+		 INNER JOIN tags t ON t.id = tt.tag_id
+		 WHERE tt.deleted = 0 AND t.deleted = 0
+		 ORDER BY tt.task_id ASC, t.name ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string][]Tag)
+	for rows.Next() {
+		var taskID string
+		var tag Tag
+		var color sql.NullString
+		var extStr string
+		var deleted int64
+		if err := rows.Scan(&taskID, &tag.ID, &tag.Name, &color, &extStr, &deleted); err != nil {
+			return nil, err
+		}
+		tag.Color = nsPtr(color)
+		tag.Ext = parseExtJSON(extStr)
+		tag.Deleted = deleted != 0
+		out[taskID] = append(out[taskID], tag)
+	}
+	return out, rows.Err()
+}
+
 func (e *Engine) GetAttachmentsForTask(taskID string) ([]Attachment, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

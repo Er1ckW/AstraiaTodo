@@ -13,7 +13,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
-	"github.com/egoist/mygo/ui/richtext"
 )
 
 var (
@@ -100,6 +99,44 @@ func (a *App) currentNavTitle() string {
 	return "待办"
 }
 
+func (a *App) currentNavTitlePeek() string {
+	if q := strings.TrimSpace(a.searchQuery.Peek()); q != "" {
+		return fmt.Sprintf("搜索: %s", q)
+	}
+	nav := a.navID.Peek()
+	switch nav {
+	case "today":
+		return "今日"
+	case "inbox":
+		return "收件箱"
+	case "calendar":
+		return "日程与时间块"
+	case "all":
+		return "全部待办"
+	case "completed":
+		return "已完成"
+	}
+	if strings.HasPrefix(nav, "list:") {
+		id := strings.TrimPrefix(nav, "list:")
+		for _, l := range a.lists.Peek() {
+			if l.ID == id {
+				return l.Title
+			}
+		}
+		return "清单"
+	}
+	if strings.HasPrefix(nav, "tag:") {
+		id := strings.TrimPrefix(nav, "tag:")
+		for _, tag := range a.tags.Peek() {
+			if tag.ID == id {
+				return "#" + tag.Name
+			}
+		}
+		return "标签"
+	}
+	return "待办"
+}
+
 func (a *App) tasksView() {
 	c := ui.Current()
 	compact := isCompactViewportPeek(c)
@@ -136,20 +173,32 @@ func (a *App) tasksView() {
 			firstNav = false
 			return
 		}
+		a.focusRootTaskID.Set("")
 		a.RefreshAll()
 	})
 
-	// Keep Inspector synchronized whenever List selection changes (click or arrow keys).
+	// Keep Inspector Drawer synchronized whenever List selection changes (click or arrow keys).
 	firstSel := true
 	ui.Watch(a.selectedTaskID.Get, func(id, _ string) {
 		if firstSel {
 			firstSel = false
 			return
 		}
-		if id != "" {
-			a.selectedEventID.Set("")
+		if id != "" && id == a.suppressAutoOpenTaskID {
+			a.suppressAutoOpenTaskID = ""
+			a.RefreshSelection()
+			return
 		}
-		a.RefreshSelection()
+		if id != "" && id == a.lastSyncedInspectorTask {
+			a.lastSyncedInspectorTask = ""
+			a.RefreshSelection()
+			return
+		}
+		if id != "" {
+			a.OpenTaskInspector(c, id)
+		} else {
+			a.RefreshSelection()
+		}
 	})
 
 	createQuickTask := func() {
@@ -187,7 +236,51 @@ func (a *App) tasksView() {
 					ic, _ := navHeaderIconAndColor(a.navID.Peek())
 					ui.Icon(ic).Style(s.Width(24), s.Height(24))
 				})
-				ui.Text(a.currentNavTitle).Style(s.FontSize(22), s.FontWeight(s.Bold))
+				ui.DynamicOn(func() string {
+					return a.navID.Get() + "|" + a.currentNavTitle()
+				}, func(_ string) {
+					nav := a.navID.Peek()
+					title := a.currentNavTitlePeek()
+					if strings.HasPrefix(nav, "list:") && strings.TrimSpace(a.searchQuery.Peek()) == "" {
+						lid := strings.TrimPrefix(nav, "list:")
+						ui.Button("").
+							Label("项目标题: "+title).
+							Tooltip("查看项目详情与进度统计").
+							OnClick(func() { a.OpenProjectInspector(c, lid) }).
+							Style(
+								s.Padding(2, 6),
+								s.Radius(6),
+								s.Background(s.Transparent),
+								s.BorderWidth(0),
+								s.Hover(s.Background(s.Palette.SurfaceHover)),
+							).
+							Children(func() {
+								ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+									ui.Text(title).Style(s.FontSize(22), s.FontWeight(s.Bold))
+									ui.Icon(iconInfo).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.TextMuted))
+								})
+							})
+					} else {
+						ui.Text(title).Style(s.FontSize(22), s.FontWeight(s.Bold))
+					}
+				})
+				ui.Show(func() bool {
+					return strings.HasPrefix(a.navID.Get(), "list:") && strings.TrimSpace(a.searchQuery.Get()) == ""
+				}, func() {
+					ui.Button("").
+						Label("查看项目详情").
+						Tooltip("打开项目详情抽屉").
+						OnClick(func() {
+							nav := a.navID.Peek()
+							if strings.HasPrefix(nav, "list:") {
+								a.OpenProjectInspector(c, strings.TrimPrefix(nav, "list:"))
+							}
+						}).
+						Style(s.Padding(4, 6), s.Radius(6), s.Background(s.Transparent), s.BorderWidth(0), s.Hover(s.Background(s.Palette.SurfaceHover))).
+						Children(func() {
+							ui.Icon(iconInfo).Style(s.Width(15), s.Height(15), s.TextColor(thingsBlue))
+						})
+				})
 				ui.Text(func() string {
 					n := len(a.tasks.Get())
 					if n == 0 {
@@ -285,9 +378,17 @@ func (a *App) tasksView() {
 			})
 		}
 
+		// Rule 4: Middle-pane Focus Drill-Down Breadcrumb Bar (shown when drilled into a deep subtask)
+		ui.Show(
+			func() bool { return a.focusRootTaskID.Get() != "" },
+			func() { a.focusDrillDownBar(c, compact) },
+		)
+
 		// Today Events Banner pinned at the top of the middle pane (above Quick-Add & Tasks)
 		ui.Show(
-			func() bool { return a.navID.Get() == "today" && strings.TrimSpace(a.searchQuery.Get()) == "" },
+			func() bool {
+				return a.focusRootTaskID.Get() == "" && a.navID.Get() == "today" && strings.TrimSpace(a.searchQuery.Get()) == ""
+			},
 			func() { a.todayEventsBanner(c) },
 		)
 
@@ -382,16 +483,56 @@ func (a *App) tasksView() {
 		// Microsoft To Do-style My Day Suggestions Panel
 		ui.Show(
 			func() bool {
-				return a.navID.Get() == "today" && strings.TrimSpace(a.searchQuery.Get()) == "" && a.showSuggestions.Get()
+				return a.focusRootTaskID.Get() == "" && a.navID.Get() == "today" && strings.TrimSpace(a.searchQuery.Get()) == "" && a.showSuggestions.Get()
 			},
 			func() { a.todaySuggestionsPanel(c) },
 		)
 
 		// Virtualized Things 3 Task List (bounded by s.Grow(1), NOT inside ScrollView)
+		promoteDropOver := ui.NewSignal(false)
+		handleMiddlePaneDrop := func(dropped engine.Task) {
+			promoteDropOver.Set(false)
+			if dropped.ParentID == nil || *dropped.ParentID == "" {
+				return
+			}
+			var targetListID *string
+			nav := a.navID.Peek()
+			if strings.HasPrefix(nav, "list:") {
+				lid := strings.TrimPrefix(nav, "list:")
+				targetListID = &lid
+			} else if nav == "inbox" {
+				empty := ""
+				targetListID = &empty
+			}
+			a.PromoteSubtaskToTopLevel(c, dropped, targetListID)
+		}
+
 		ui.Show(
 			func() bool { return len(a.tasks.Get()) == 0 },
 			func() {
-				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
+				emptyCol := ui.Column().Style(
+					s.Grow(1),
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Gap(10),
+					s.When(promoteDropOver, s.BorderWidth(2), s.BorderColor(thingsBlue), s.Radius(10)),
+				)
+				emptyCol.OnDragOver(func(dropped engine.Task, over bool) {
+					if dropped.ParentID != nil && *dropped.ParentID != "" {
+						promoteDropOver.Set(over)
+					}
+				}).OnDrop(func(dropped engine.Task, _ ui.Point) {
+					handleMiddlePaneDrop(dropped)
+				})
+				if !compact {
+					emptyCol.Label("列表空白安全区").OnClick(func() {
+						if a.showInspector.Peek() {
+							a.CloseInspectorDrawer(c)
+						}
+					})
+				}
+				emptyCol.Children(func() {
 					ui.Icon(iconStarGold).Style(s.Width(36), s.Height(36), s.Opacity(0.5))
 					ui.Text("当前视图暂无任务").Style(s.FontSize(15), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
 					ui.Text("在上方直接输入自然语言创建待办，或按 ⌘K 唤起全局命令面板").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
@@ -413,20 +554,56 @@ func (a *App) tasksView() {
 					})
 					return
 				}
-				ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.Padding(4, 22, 16, 22)).Children(func() {
-					ui.List(a.tasks, func(t engine.Task) string { return t.ID }, func(t engine.Task, r ui.ListRow) {
-						a.thingsTaskRow(c, t, r)
+				ui.Column().
+					Label("中栏任务容器").
+					OnDragOver(func(dropped engine.Task, over bool) {
+						if dropped.ParentID != nil && *dropped.ParentID != "" {
+							promoteDropOver.Set(over)
+						}
 					}).
-						Select(a.selectedTaskID).
-						KeepAccent().
-						SelectionColor(thingsRowSelectedBg).
-						SelectionTextColor(s.Palette.Text).
-						MoveAnimation(ui.Snappy).
-						RowStyle(s.Of(s.Radius(8), s.Hover(s.Background(s.Palette.SurfaceHover)))).
-						Reorder(func(rows []int, to int) { a.ReorderVisibleTasks(c, rows, to) }).
-						Label("任务列表").
-						Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill))
-				})
+					OnDrop(func(dropped engine.Task, _ ui.Point) {
+						handleMiddlePaneDrop(dropped)
+					}).
+					OnKey(func(k ui.KeyEvent) bool {
+						if k.Key == ui.KeyTab {
+							if k.Mods&ui.Shift != 0 {
+								return a.OutdentSelectedTask(c)
+							}
+							return a.IndentSelectedTask(c)
+						}
+						return false
+					}).
+					Style(
+						s.Grow(1),
+						s.Width(s.Fill),
+						s.MinHeight(0),
+						s.When(promoteDropOver, s.BorderWidth(2), s.BorderColor(thingsBlue), s.Radius(10)),
+					).
+					Children(func() {
+						ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Padding(4, 22, 4, 22)).Children(func() {
+							ui.List(a.tasks, func(t engine.Task) string { return t.ID }, func(t engine.Task, r ui.ListRow) {
+								a.thingsTaskRow(c, t, r)
+							}).
+								Select(a.selectedTaskID).
+								KeepAccent().
+								SelectionColor(thingsRowSelectedBg).
+								SelectionTextColor(s.Palette.Text).
+								MoveAnimation(ui.Snappy).
+								RowStyle(s.Of(s.Radius(8), s.Hover(s.Background(s.Palette.SurfaceHover)))).
+								Reorder(func(rows []int, to int) { a.ReorderVisibleTasks(c, rows, to) }).
+								Label("任务列表").
+								Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill))
+						})
+						// Blank safe-area strip at bottom of middle pane: clicking collapses the Inspector Drawer
+						ui.Box().
+							Label("列表空白安全区").
+							OnClick(func() {
+								if a.showInspector.Peek() {
+									a.CloseInspectorDrawer(c)
+								}
+							}).
+							Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true))
+					})
 			},
 		)
 	})
@@ -732,7 +909,7 @@ func (a *App) thingsTaskRowContent(c *ui.Context, t engine.Task, compact bool) {
 							ui.Icon(iconFileText).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
 						}
 					})
-					if hasParent && parentTask != nil {
+					if hasParent && parentTask != nil && parentTask.ID != a.focusRootTaskID.Peek() {
 						pID := parentTask.ID
 						pTitle := parentTask.Title
 						ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
@@ -782,55 +959,200 @@ func (a *App) thingsTaskRowContent(c *ui.Context, t engine.Task, compact bool) {
 			})
 		})
 
-		// Things 3 Inline Expanded Card: Notes + Subtasks Tree (lives here, NOT in right inspector)
-		ui.Show(
-			func() bool { return a.expandedTasks.Has(taskID) },
-			func() { a.renderInlineExpandedCard(c, taskID, 0) },
-		)
+		// Rule 1, 2, 3 & 4: Restrained inline indented subtask tree + Rule 3 gentle parent prompt
+		ui.DynamicOn(func() string {
+			exp := a.expandedTasks.Has(taskID)
+			fr := a.focusRootTaskID.Get()
+			nav := a.navID.Get()
+			q := strings.TrimSpace(a.searchQuery.Get())
+			g := a.taskGraph.Get()
+			matched := a.matchedViewTaskIDs.Get()
+			promptOn := a.parentCompletePrompts.Get()[taskID]
+			mode := ""
+			if exp {
+				mode = fmt.Sprintf("exp|%p|%s", g, taskID)
+			} else {
+				isCtx := fr == "" && (q != "" || nav == "today" || strings.HasPrefix(nav, "tag:"))
+				if isCtx && g.HasMatchedDescendant(taskID, matched) {
+					mode = fmt.Sprintf("ctx|%p|%d|%s", g, len(matched), taskID)
+				}
+			}
+			if promptOn {
+				return mode + "|prompt"
+			}
+			return mode
+		}, func(mode string) {
+			if mode == "" {
+				return
+			}
+			if strings.HasPrefix(mode, "exp|") {
+				a.renderInlineSubtaskPanel(c, taskID, false)
+			} else if strings.HasPrefix(mode, "ctx|") {
+				a.renderInlineSubtaskPanel(c, taskID, true)
+			}
+			if strings.HasSuffix(mode, "|prompt") {
+				a.renderParentCompletePromptBar(c, taskID, 32)
+			}
+		})
 	})
 }
 
-func (a *App) renderInlineExpandedCard(c *ui.Context, taskID string, depth int) {
-	initialNotes := ""
-	initialTitle := ""
-	if g := a.taskGraph.Peek(); g != nil {
-		if cur, ok := g.ByID[taskID]; ok {
-			initialNotes = cur.Notes
-			initialTitle = cur.Title
+// renderParentCompletePromptBar displays the Rule 3 gentle inline prompt bar beneath a parent task
+// once all of its subtasks are resolved (never auto-completing the parent silently).
+func (a *App) renderParentCompletePromptBar(c *ui.Context, taskID string, leftPad float32) {
+	ui.Show(func() bool {
+		if !a.parentCompletePrompts.Get()[taskID] {
+			return false
 		}
-	}
-	doc := richtext.NewDocument(richtext.ParseMarkdown(initialNotes))
-	notesSig := ui.NewSignal(initialNotes)
-	rawMode := ui.NewSignal(false) // false=即时渲染(默认), true=Markdown 源码
-	newSubTitle := ui.NewSignal("")
-	lastSaved := initialNotes
-
-	saveNotesQuiet := func(md string) {
-		if md == lastSaved {
+		g := a.taskGraph.Get()
+		if g == nil {
+			return false
+		}
+		cur, ok := g.ByID[taskID]
+		return ok && cur.Status != "done" && cur.Status != "canceled"
+	}, func() {
+		g := a.taskGraph.Peek()
+		if g == nil {
 			return
 		}
-		lastSaved = md
-		notesSig.Set(md)
-		if err := a.eng.UpdateTaskFields(taskID, map[string]any{"notes": md}); err != nil {
-			c.Toast("保存备注失败: " + err.Error())
+		cur, ok := g.ByID[taskID]
+		if !ok {
 			return
 		}
-		if n, err := a.eng.PendingDeltaCount(); err == nil {
-			a.pendingCount.Set(n)
-		}
-	}
-
-	firstRawNotes := true
-	ui.Watch(notesSig.Get, func(md, _ string) {
-		if firstRawNotes {
-			firstRawNotes = false
-			return
-		}
-		if rawMode.Peek() {
-			saveNotesQuiet(md)
-		}
+		ui.Box().Style(s.Width(s.Fill), s.Padding(2, 10, 6, leftPad)).Children(func() {
+			ui.Column().
+				Label("父任务温和完成提示: "+cur.Title).
+				Style(
+					s.Width(s.Fill),
+					s.Padding(8, 10),
+					s.Gap(6),
+					s.Radius(8),
+					s.Background(thingsRowSelectedBg),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+				).
+				Children(func() {
+					ui.Text(fmt.Sprintf("所有子任务已完成，是否同时完成「%s」？", cur.Title)).
+						Style(s.FontSize(12), s.TextColor(s.Palette.Text))
+					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Justify(s.End)).Children(func() {
+						ui.Button("忽略").
+							Label("忽略完成父任务提示: "+cur.Title).
+							OnClick(func() { a.dismissParentCompletePrompt(cur.ID) }).
+							Style(s.Padding(3, 10), s.FontSize(11))
+						ui.PrimaryButton("同时完成").
+							Label("确认同时完成父任务: "+cur.Title).
+							OnClick(func() {
+								a.dismissParentCompletePrompt(cur.ID)
+								a.completeTaskExecuted(c, cur, false)
+							}).
+							Style(s.Padding(3, 10), s.FontSize(11))
+					})
+				})
+		})
 	})
+}
 
+// focusDrillDownBar renders the Rule 4 middle-pane top breadcrumb bar when drilled into a deep subtask.
+func (a *App) focusDrillDownBar(c *ui.Context, compact bool) {
+	marginH := float32(26)
+	if compact {
+		marginH = 12
+	}
+	ui.DynamicOn(func() string {
+		return fmt.Sprintf("%s|%p|%s", a.focusRootTaskID.Get(), a.taskGraph.Get(), a.navID.Get())
+	}, func(_ string) {
+		rootID := a.focusRootTaskID.Peek()
+		if rootID == "" {
+			return
+		}
+		graph := a.taskGraph.Peek()
+		if graph == nil {
+			return
+		}
+		cur, ok := graph.ByID[rootID]
+		if !ok {
+			return
+		}
+		ancestors := graph.AncestorChain(rootID)
+		viewLabel := a.currentNavTitlePeek()
+
+		ui.Row().
+			Label("聚焦下钻面包屑").
+			Style(
+				thingsCardStyle,
+				s.Margin(0, marginH, 10, marginH),
+				s.Padding(8, 12),
+				s.Gap(6),
+				s.Wrap(true),
+				s.Align(s.Center),
+				s.Background(s.Palette.Surface),
+			).
+			Children(func() {
+				ui.Button("").
+					Label("下钻返回上级").
+					Tooltip("返回上一层级").
+					OnClick(func() {
+						if len(ancestors) > 0 {
+							a.FocusSubtaskRoot(ancestors[len(ancestors)-1].ID)
+						} else {
+							a.ExitFocusSubtaskRoot()
+						}
+					}).
+					Style(s.Padding(3, 8), s.Gap(4), s.FontSize(12)).
+					Children(func() {
+						ui.Icon(iconArrowLeft).Style(s.Width(13), s.Height(13))
+						ui.Text("返回上级").Style(s.FontSize(12), s.FontWeight(s.Medium))
+					})
+
+				ui.Button(viewLabel).
+					Label("下钻回到视图").
+					OnClick(func() { a.ExitFocusSubtaskRoot() }).
+					Style(s.Padding(2, 6), s.Background(s.Transparent), s.BorderWidth(0), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+
+				for _, anc := range ancestors {
+					ancCopy := anc
+					ui.Text("›").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					ui.Button(ancCopy.Title).
+						Label("下钻面包屑: "+ancCopy.Title).
+						OnClick(func() { a.FocusSubtaskRoot(ancCopy.ID) }).
+						Style(s.Padding(2, 6), s.Background(s.Transparent), s.BorderWidth(0), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				}
+
+				ui.Text("›").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				ui.Button(cur.Title).
+					Label("在抽屉查看聚焦任务: "+cur.Title).
+					Tooltip("在右侧详情抽屉编辑该任务").
+					OnClick(func() { a.OpenTaskInspector(c, cur.ID) }).
+					Style(s.Padding(2, 6), s.Background(s.Transparent), s.BorderWidth(0), s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(thingsBlue))
+			})
+	})
+}
+
+// renderInlineSubtaskPanel renders the restrained inline subtask tree directly below a top-level task row.
+// When matchedOnly is true (Rule 2 contextual auto-fold), only matched subtasks are rendered with zero extra chrome.
+// When matchedOnly is false (manually expanded), all children (up to 2 inline levels per Rule 4) plus a compact
+// quick-add input and sequential toggle are displayed.
+func (a *App) renderInlineSubtaskPanel(c *ui.Context, taskID string, matchedOnly bool) {
+	graph := a.taskGraph.Peek()
+	if graph == nil {
+		return
+	}
+	parent, ok := graph.ByID[taskID]
+	if !ok {
+		return
+	}
+	matched := a.matchedViewTaskIDs.Peek()
+	var children []engine.Task
+	if matchedOnly {
+		children = graph.MatchedBranchChildren(taskID, matched)
+		if len(children) == 0 {
+			return
+		}
+	} else {
+		children = graph.Children(taskID)
+	}
+
+	newSubTitle := ui.NewSignal("")
 	addSub := func() {
 		title := strings.TrimSpace(newSubTitle.Peek())
 		if title == "" {
@@ -841,15 +1163,10 @@ func (a *App) renderInlineExpandedCard(c *ui.Context, taskID string, depth int) 
 		}
 	}
 
-	leftPad := float32(28)
-	if depth > 0 {
-		leftPad = 16
-	}
-	ui.Box().Style(s.Width(s.Fill), s.Padding(2, 10, 8, leftPad)).Children(func() {
+	ui.Box().Style(s.Width(s.Fill), s.Padding(2, 10, 6, 32)).Children(func() {
 		ui.Column().
-			Label("展开卡片: " + initialTitle).
-			// Block unhandled navigation keys from bubbling into the outer ui.List,
-			// while NEVER intercepting printable keys so OS IME composition works cleanly.
+			Label("子任务列表区域: " + parent.Title).
+			// Block unhandled navigation keys from bubbling into outer ui.List while keeping OS IME intact.
 			OnKey(func(k ui.KeyEvent) bool {
 				switch k.Key {
 				case ui.KeyUp, ui.KeyDown, ui.KeyHome, ui.KeyEnd, ui.KeyPageUp, ui.KeyPageDown:
@@ -859,107 +1176,27 @@ func (a *App) renderInlineExpandedCard(c *ui.Context, taskID string, depth int) 
 			}).
 			Style(
 				s.Width(s.Fill),
-				s.Padding(12, 14),
-				s.Gap(10),
-				s.Radius(10),
-				s.Background(thingsExpandCardBg),
-				s.BorderWidth(1),
+				s.Padding(4, 0, 4, 10),
+				s.Gap(3),
+				s.BorderWidth(0, 0, 0, 1),
 				s.BorderColor(s.Palette.Border),
 			).
 			Children(func() {
-				// 1. Live-Rendering Markdown Notes (2-in-1 WYSIWYG via richtext.Editor + auto-save + subtle raw fallback)
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(6)).Children(func() {
-						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Icon(iconFileText).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
-							ui.Text("备注").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
-							ui.Text(func() string {
-								if rawMode.Get() {
-									return "Markdown 源码 · 自动保存"
-								}
-								return "即时渲染 · 自动保存"
-							}).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						})
-						ui.Button(func() string {
-							if rawMode.Get() {
-								return "即时渲染"
-							}
-							return "源码"
-						}).
-							Label("切换备注源码: " + initialTitle).
-							Tooltip("在即时渲染与 Markdown 源码视图之间切换").
-							OnClick(func() {
-								if !rawMode.Peek() {
-									md := doc.Text().Markdown()
-									saveNotesQuiet(md)
-									notesSig.Set(md)
-									rawMode.Set(true)
-								} else {
-									md := notesSig.Peek()
-									saveNotesQuiet(md)
-									doc.SetText(richtext.ParseMarkdown(md))
-									rawMode.Set(false)
-								}
-							}).
-							Style(s.Padding(2, 8), s.FontSize(11))
-					})
-					ui.Show(
-						func() bool { return !rawMode.Get() },
-						func() {
-							richtext.Editor(doc, richtext.EditorOptions{
-								Label:       "任务备注: " + initialTitle,
-								Placeholder: "输入备注（支持 # 标题、**加粗**、- [ ] 清单、> 引用、``` 代码块，即时渲染并自动保存）…",
-								FontSize:    13,
-								OnChange: func() {
-									saveNotesQuiet(doc.Text().Markdown())
-								},
-							}).Style(
-								s.Width(s.Fill),
-								s.Height(148),
-								s.Background(s.Palette.Background),
-							)
-						},
-						func() {
-							ui.TextArea(notesSig).
-								Lines(4, 10).
-								Placeholder("Markdown 源码…").
-								OnSubmit(func() {
-									md := notesSig.Peek()
-									saveNotesQuiet(md)
-									doc.SetText(richtext.ParseMarkdown(md))
-									rawMode.Set(false)
-								}).
-								Label("任务备注源码: " + initialTitle).
-								Style(s.Width(s.Fill))
-						},
-					)
-				})
-
-			ui.Divider()
-
-			// 2. Inline Subtask Tree Header + Children (reacts to taskGraph & selectedTaskID)
-			ui.DynamicOn(func() string {
-				return fmt.Sprintf("%p|%s", a.taskGraph.Get(), a.selectedTaskID.Get())
-			}, func(_ string) {
-				graph := a.taskGraph.Peek()
-				if graph == nil {
-					return
+				if len(children) > 0 {
+					a.renderInlineSubtaskLevel(c, graph, parent.ID, children, 1, matchedOnly, matched)
 				}
-				parent, ok := graph.ByID[taskID]
-				if !ok {
-					return
-				}
-				children := graph.Children(taskID)
-				doneCount, totalCount := graph.SubtaskStats(taskID)
-
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Text("子任务").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
-							if totalCount > 0 {
-								ui.Text(fmt.Sprintf("%d/%d", doneCount, totalCount)).Style(thingsPillStyle, s.TextColor(thingsBlue))
-							}
-						})
+				if !matchedOnly {
+					// Subtle inline quick-add + sequential mode switch
+					ui.Row().Style(s.Width(s.Fill), s.Padding(4, 4, 0, 4), s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.TextInput(newSubTitle).
+							Placeholder("+ 添加子任务…").
+							OnSubmit(addSub).
+							Label("添加子任务: " + parent.Title).
+							Style(s.Grow(1), s.MinWidth(0))
+						ui.Button("添加").
+							Label("提交子任务: " + parent.Title).
+							OnClick(addSub).
+							Style(s.Padding(3, 8), s.FontSize(11))
 						seqSig := ui.NewSignal(parent.SequentialSubtasks())
 						firstSeq := true
 						ui.Watch(seqSig.Get, func(on, _ bool) {
@@ -975,111 +1212,104 @@ func (a *App) renderInlineExpandedCard(c *ui.Context, taskID string, depth int) 
 						})
 						ui.Switch(seqSig, "按顺序执行").Label("按顺序执行: " + parent.Title)
 					})
-
-					if len(children) == 0 {
-						ui.Text("暂无子任务，可在下方直接添加（每个子任务均为独立任务，点击可在右侧编辑完整属性）").
-							Style(mutedSmallStyle)
-					} else {
-						a.renderInlineSubtaskChildren(c, graph, parent.ID, children, depth)
-					}
-				})
+				}
 			})
-
-			// 3. Inline Quick-Add Subtask Input (kept outside DynamicOn so typing never loses focus)
-			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.TextInput(newSubTitle).
-					Placeholder("+ 添加子任务…").
-					OnSubmit(addSub).
-					Label("添加子任务: " + initialTitle).
-					Style(s.Grow(1), s.MinWidth(0))
-				ui.Button("添加").
-					Label("提交子任务: " + initialTitle).
-					OnClick(addSub).
-					Style(s.Padding(4, 10), s.FontSize(12))
-			})
-		})
 	})
 }
 
-func (a *App) renderInlineSubtaskChildren(c *ui.Context, graph *TaskGraph, parentID string, children []engine.Task, depth int) {
-	selectedID := a.selectedTaskID.Peek()
-	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+// renderInlineSubtaskLevel renders inline subtasks with Rule 1 (minimal single-line + progressive
+// disclosure grayscale badges) and Rule 4 (strictly capped at 2 inline indent levels: depth=1 and depth=2;
+// deeper children show a clickable "N ›" drill-down badge instead of indenting further).
+func (a *App) renderInlineSubtaskLevel(c *ui.Context, graph *TaskGraph, parentID string, children []engine.Task, depth int, matchedOnly bool, matched map[string]bool) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 		for idx, sub := range children {
 			subCopy := sub
 			subID := subCopy.ID
 			isDone := subCopy.Status == "done" || subCopy.Status == "canceled"
 			blockers := graph.EffectiveBlockers(subID)
 			isBlocked := !isDone && len(blockers) > 0
-			isSelected := selectedID == subID
-			subDone, subTotal := graph.SubtaskStats(subID)
-
-			rowBg := s.Palette.Background
-			if isSelected {
-				rowBg = thingsRowSelectedBg
-			}
+			subTags := graph.Tags(subID)
+			subChildren := graph.Children(subID)
+			hasDue := subCopy.DueDate != nil && strings.TrimSpace(*subCopy.DueDate) != ""
+			hasNotes := strings.TrimSpace(subCopy.Notes) != ""
+			hasTags := len(subTags) > 0
+			hasChildren := len(subChildren) > 0
 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-				rowEl := ui.Row().Style(
-					s.Width(s.Fill),
-					s.Padding(6, 8),
-					s.Gap(6),
-					s.Align(s.Center),
-					s.Radius(7),
-					s.Background(rowBg),
-					s.BorderWidth(1),
-					s.BorderColor(s.Palette.Border),
-				)
+				rowEl := ui.Row().
+					Drag(subCopy).
+					Style(
+						s.Width(s.Fill),
+						s.Padding(4, 6),
+						s.Gap(6),
+						s.Align(s.Center),
+						s.Radius(6),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+						s.When(func() bool { return a.selectedTaskID.Get() == subID }, s.Background(thingsRowSelectedBg)),
+					)
+
 				rowEl.ContextMenu(func(m *ui.Menu) {
-					m.Item("在右侧属性栏编辑").OnClick(func() {
-						a.selectedEventID.Set("")
-						a.selectedTaskID.Set(subID)
-						a.setShowInspector(true)
-						a.RefreshSelection()
-					})
-					if a.expandedTasks.PeekHas(subID) {
-						m.Item("收起子任务详情").OnClick(func() { a.expandedTasks.Delete(subID) })
-					} else {
-						m.Item("展开子任务备注与下级").OnClick(func() { a.expandedTasks.Add(subID) })
+					m.Item("在详情抽屉查看").OnClick(func() { a.OpenTaskInspector(c, subID) })
+					if hasChildren {
+						m.Item("聚焦下钻子任务").OnClick(func() { a.FocusSubtaskRoot(subID) })
+					}
+					if depth < 2 && hasChildren {
+						if a.expandedTasks.PeekHas(subID) {
+							m.Item("收起下级子任务").OnClick(func() { a.expandedTasks.Delete(subID) })
+						} else {
+							m.Item("展开下级子任务").OnClick(func() { a.expandedTasks.Add(subID) })
+						}
 					}
 					if isDone {
 						m.Item("标记为待办").OnClick(func() { a.CompleteOrToggleTask(c, subCopy, false) })
 					} else {
 						m.Item("标记为已完成").OnClick(func() { a.CompleteOrToggleTask(c, subCopy, true) })
 					}
+					if len(children) > 1 {
+						m.Separator()
+						m.Item("上移顺序").Disabled(idx == 0).OnClick(func() { a.MoveSubtaskSibling(c, parentID, subID, -1) })
+						m.Item("下移顺序").Disabled(idx == len(children)-1).OnClick(func() { a.MoveSubtaskSibling(c, parentID, subID, 1) })
+					}
 					m.Separator()
+					m.Item("升级为独立顶级任务").OnClick(func() {
+						a.PromoteSubtaskToTopLevel(c, subCopy, nil)
+					})
 					m.Item("删除任务").Danger().OnClick(func() {
 						a.DeleteEntityWithUndo(c, protocol.EntityTask, subCopy.ID, subCopy.Title)
 					})
 				})
 
 				rowEl.Children(func() {
-					// Nested expand chevron (subtasks are first-class tasks with their own notes & sub-subtasks)
-					ui.Button("").
-						Label("展开任务: " + subCopy.Title).
-						Tooltip("展开 / 收起该子任务的备注与下级子任务").
-						OnClick(func() { a.expandedTasks.Toggle(subID) }).
-						Style(s.Padding(2, 3), s.Background(s.Transparent), s.BorderWidth(0)).
-						Children(func() {
-							ui.Show(
-								func() bool { return a.expandedTasks.Has(subID) },
-								func() {
-									ui.Icon(iconChevronDown).Style(s.Width(11), s.Height(11), s.TextColor(thingsBlue))
-								},
-								func() {
-									ui.Icon(iconChevronRight).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted))
-								},
-							)
-						})
+					// Level 1 only: show subtle expand chevron ONLY if this subtask actually has children (Rule 1 + Rule 4).
+					// At Level 2 (depth == 2), NEVER indent deeper; use trailing "N ›" drill-down badge instead.
+					if depth < 2 && hasChildren {
+						ui.Button("").
+							Label("展开任务: "+subCopy.Title).
+							Tooltip("展开 / 收起下级子任务").
+							OnClick(func() { a.expandedTasks.Toggle(subID) }).
+							Style(s.Padding(2, 2), s.Background(s.Transparent), s.BorderWidth(0)).
+							Children(func() {
+								ui.Show(
+									func() bool { return a.expandedTasks.Has(subID) },
+									func() {
+										ui.Icon(iconChevronDown).Style(s.Width(11), s.Height(11), s.TextColor(thingsBlue))
+									},
+									func() {
+										ui.Icon(iconChevronRight).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted))
+									},
+								)
+							})
+					}
 
-					// Completion checkbox or hard-locked padlock button
+					// 1. Minimal Checkbox (or hard-blocked lock indicator)
 					if isBlocked {
 						bNames := make([]string, 0, len(blockers))
 						for _, b := range blockers {
 							bNames = append(bNames, b.Title)
 						}
 						ui.Button("").
-							Label("完成任务: " + subCopy.Title).
-							Tooltip("已锁定 · 需先完成前置: " + strings.Join(bNames, "、")).
+							Label("完成任务: "+subCopy.Title).
+							Tooltip("已锁定 · 需先完成前置: "+strings.Join(bNames, "、")).
 							OnClick(func() { a.CompleteOrToggleTask(c, subCopy, true) }).
 							Style(
 								s.Padding(2, 3),
@@ -1112,97 +1342,109 @@ func (a *App) renderInlineSubtaskChildren(c *ui.Context, graph *TaskGraph, paren
 						ui.Checkbox(subChecked, "").Label("完成任务: " + subCopy.Title)
 					}
 
-					// Clickable subtask title -> selects this first-class task in the right property inspector
-					titleTextColor := s.Palette.Text
+					// 2. Clean single-line clickable Title -> opens unified Inspector Drawer on this subtask
+					titleColor := s.Palette.Text
 					if isDone || isBlocked {
-						titleTextColor = s.Palette.TextMuted
+						titleColor = s.Palette.TextMuted
 					}
-					titleAttrs := []s.Attr{
-						s.FontSize(13),
-						s.TextColor(titleTextColor),
-					}
+					titleAttrs := []s.Attr{s.FontSize(13), s.TextColor(titleColor), s.MaxLines(1)}
 					if isDone {
 						titleAttrs = append(titleAttrs, s.Strikethrough(true))
 					}
-					ui.Button("").
-						Label("查看子任务: " + subCopy.Title).
-						Tooltip("点击在右侧属性栏查看并编辑该子任务的全部属性").
-						OnClick(func() {
-							a.selectedEventID.Set("")
-							a.selectedTaskID.Set(subID)
-							a.RefreshSelection()
-						}).
+					ui.Box().
+						Drag(subCopy).
+						Label("查看子任务: "+subCopy.Title).
+						OnClick(func() { a.OpenTaskInspector(c, subID) }).
 						Style(
 							s.Grow(1),
 							s.MinWidth(0),
-							s.Padding(2, 4),
-							s.Background(s.Transparent),
-							s.BorderWidth(0),
-							s.Justify(s.Start),
+							s.Padding(3, 4),
+							s.Radius(4),
+							s.Cursor(s.CursorPointer),
 						).
 						Children(func() {
-							ui.Row().Style(s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
-								ui.Text(subCopy.Title).Style(titleAttrs...)
-								if subTotal > 0 {
-									ui.Text(fmt.Sprintf("%d/%d", subDone, subTotal)).Style(thingsPillStyle, s.TextColor(thingsBlue))
-								}
-								if isBlocked {
-									waitLabel := "等待: " + blockers[0].Title
-									if len(blockers) > 1 {
-										waitLabel += fmt.Sprintf(" +%d", len(blockers)-1)
-									}
-									ui.Text(waitLabel).Style(
-										s.Padding(1, 6),
-										s.Radius(8),
-										s.Background(thingsBlockedPillBg),
-										s.FontSize(10),
-										s.FontWeight(s.Medium),
-										s.TextColor(s.Palette.Danger),
-									)
-								}
-								if strings.TrimSpace(subCopy.Notes) != "" {
-									ui.Icon(iconFileText).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted))
-								}
-							})
+							ui.Text(subCopy.Title).Style(titleAttrs...)
 						})
 
-					// Metadata badges (due date, priority)
-					if subCopy.DueDate != nil && *subCopy.DueDate != "" {
-						ui.Text(*subCopy.DueDate).Style(mutedSmallStyle)
-					}
-					if subCopy.Priority > 0 {
-						ui.Badge("P" + fmt.Sprint(subCopy.Priority))
-					}
-
-					// Compact sibling reorder controls (especially useful when sequential mode is enabled)
-					if len(children) > 1 {
-						ui.Button("").
-							Label("上移子任务: " + subCopy.Title).
-							Tooltip("上移顺序").
-							Disabled(idx == 0).
-							OnClick(func() { a.MoveSubtaskSibling(c, parentID, subID, -1) }).
-							Style(s.Padding(2, 4)).
-							Children(func() {
-								ui.Icon(iconArrowUp).Style(s.Width(11), s.Height(11))
-							})
-						ui.Button("").
-							Label("下移子任务: " + subCopy.Title).
-							Tooltip("下移顺序").
-							Disabled(idx == len(children)-1).
-							OnClick(func() { a.MoveSubtaskSibling(c, parentID, subID, 1) }).
-							Style(s.Padding(2, 4)).
-							Children(func() {
-								ui.Icon(iconArrowDown).Style(s.Width(11), s.Height(11))
-							})
+					// 3. Rule 1: Trailing muted grayscale badges ONLY when extended fields (or lock) exist;
+					//    otherwise trailing space stays completely blank!
+					if isBlocked || hasDue || hasNotes || hasTags || hasChildren {
+						ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+							if isBlocked {
+								waitLabel := "等待: " + blockers[0].Title
+								if len(blockers) > 1 {
+									waitLabel += fmt.Sprintf(" +%d", len(blockers)-1)
+								}
+								ui.Text(waitLabel).Style(
+									s.Padding(1, 5),
+									s.Radius(6),
+									s.Background(thingsBlockedPillBg),
+									s.FontSize(10),
+									s.TextColor(s.Palette.Danger),
+								)
+							}
+							if hasDue {
+								dueTxt := *subCopy.DueDate
+								if dueTxt == a.todayStr() {
+									dueTxt = "今天"
+								}
+								ui.Text(dueTxt).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+							}
+							if hasNotes {
+								ui.Icon(iconFileText).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted))
+							}
+							if hasTags {
+								tagTxt := "#" + subTags[0].Name
+								if len(subTags) > 1 {
+									tagTxt += fmt.Sprintf("+%d", len(subTags)-1)
+								}
+								ui.Text(tagTxt).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+							}
+							if hasChildren {
+								_, totalDesc := graph.SubtaskStats(subID)
+								badgeTxt := fmt.Sprintf("%d ›", totalDesc)
+								ui.Button(badgeTxt).
+									Label("下钻子任务: "+subCopy.Title).
+									Tooltip("聚焦下钻查看下级子任务").
+									OnClick(func() { a.FocusSubtaskRoot(subID) }).
+									Style(
+										s.Padding(1, 5),
+										s.Radius(6),
+										s.Background(s.Palette.SurfaceHover),
+										s.BorderWidth(0),
+										s.FontSize(10.5),
+										s.TextColor(s.Palette.TextMuted),
+									)
+							}
+						})
 					}
 				})
 
-				// Recursive nested expanded card for multi-level subtasks
-				if depth < 4 {
-					ui.Show(
-						func() bool { return a.expandedTasks.Has(subID) },
-						func() { a.renderInlineExpandedCard(c, subID, depth+1) },
-					)
+				// Rule 4: Inline indent is strictly capped at 2 levels (depth 1 -> depth 2).
+				if depth < 2 && hasChildren {
+					ui.DynamicOn(func() string {
+						if a.expandedTasks.Has(subID) {
+							return "all"
+						}
+						if matchedOnly && graph.HasMatchedDescendant(subID, matched) {
+							return "matched"
+						}
+						return ""
+					}, func(subMode string) {
+						if subMode == "" {
+							return
+						}
+						nextChildren := subChildren
+						if subMode == "matched" {
+							nextChildren = graph.MatchedBranchChildren(subID, matched)
+						}
+						if len(nextChildren) == 0 {
+							return
+						}
+						ui.Box().Style(s.Width(s.Fill), s.Padding(1, 0, 2, 22)).Children(func() {
+							a.renderInlineSubtaskLevel(c, graph, subID, nextChildren, depth+1, subMode == "matched", matched)
+						})
+					})
 				}
 			})
 		}

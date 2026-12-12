@@ -9,6 +9,8 @@ import (
 const (
 	ExtKeySequentialSubtasks = "astraia.sequential"
 	ExtKeyRecurrence         = "astraia.recurrence"
+	ExtKeyListNotes          = "astraia.notes"
+	ExtKeyListDueDate        = "astraia.due_date"
 )
 
 type List struct {
@@ -21,6 +23,38 @@ type List struct {
 	Kind     string                     `json:"kind"` // task_list | calendar | hybrid
 	Ext      map[string]json.RawMessage `json:"ext,omitempty"`
 	Deleted  bool                       `json:"deleted"`
+}
+
+// Notes returns the project/list description stored in ext.astraia.notes.
+func (l List) Notes() string {
+	if len(l.Ext) == 0 {
+		return ""
+	}
+	raw, ok := l.Ext[ExtKeyListNotes]
+	if !ok || len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return ""
+	}
+	return s
+}
+
+// DueDate returns the project/list target due date (YYYY-MM-DD) stored in ext.astraia.due_date.
+func (l List) DueDate() string {
+	if len(l.Ext) == 0 {
+		return ""
+	}
+	raw, ok := l.Ext[ExtKeyListDueDate]
+	if !ok || len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return ""
+	}
+	return s
 }
 
 type Task struct {

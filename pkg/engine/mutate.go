@@ -723,6 +723,11 @@ func (e *Engine) UpdateEntityFields(entityType, entityID string, fields map[stri
 
 // UpdateTaskFields applies a set of named field mutations on an existing task in one atomic transaction.
 // When list_id is updated on a parent task, non-deleted descendants automatically follow into the same list.
+// UpdateListFields updates fields (including ext.*) on a List/Project atomically.
+func (e *Engine) UpdateListFields(listID string, fields map[string]any) error {
+	return e.UpdateEntityFields(protocol.EntityList, listID, fields)
+}
+
 func (e *Engine) UpdateTaskFields(taskID string, fields map[string]any) error {
 	if listVal, hasList := fields["list_id"]; hasList {
 		return e.withTx(func(tx *sql.Tx) error {
@@ -1082,9 +1087,21 @@ func (e *Engine) ReorderTaskSortKey(taskID, prevSortKey, nextSortKey string) (st
 // CompleteTask marks a task as done and atomically cascades completion to all unfinished
 // descendant subtasks. If the task or any unfinished descendant is blocked by an unresolved
 // prerequisite outside the subtree, CompleteTask rejects with *BlockedError.
+// CompleteTaskOptions configures completion behavior for tasks with subtasks.
+type CompleteTaskOptions struct {
+	CascadeSubtasks bool
+}
+
+// CompleteTask marks a task as done and atomically cascades completion to unfinished descendants.
 // If the task is an instance of a recurring task template (or recurring series), it
 // deterministically derives and inserts the next occurrence in the same atomic transaction.
 func (e *Engine) CompleteTask(taskID string, completedAt time.Time) (*Task, error) {
+	return e.CompleteTaskWithOptions(taskID, completedAt, CompleteTaskOptions{CascadeSubtasks: true})
+}
+
+// CompleteTaskWithOptions marks a task as done with explicit control over whether unfinished
+// descendants are cascade-completed in the same atomic transaction.
+func (e *Engine) CompleteTaskWithOptions(taskID string, completedAt time.Time, opts CompleteTaskOptions) (*Task, error) {
 	var nextTask *Task
 	completedISO := completedAt.UTC().Format(time.RFC3339)
 
@@ -1096,15 +1113,24 @@ func (e *Engine) CompleteTask(taskID string, completedAt time.Time) (*Task, erro
 		t := subtree[0]
 
 		inSubtree := make(map[string]bool, len(subtree))
-		for _, item := range subtree {
-			inSubtree[item.ID] = true
+		if opts.CascadeSubtasks {
+			for _, item := range subtree {
+				inSubtree[item.ID] = true
+			}
+		} else {
+			inSubtree[taskID] = true
 		}
 
-		// Hard blocking check: reject if root or any unfinished descendant has an unresolved
-		// prerequisite outside the subtree being completed atomically.
+		// Hard blocking check: when cascading, reject if root or any unfinished descendant
+		// has an unresolved prerequisite outside the subtree; when completing only the parent,
+		// reject only if the parent itself has unresolved prerequisites.
 		var externalBlockers []Task
 		seenBlocker := map[string]bool{}
-		for _, item := range subtree {
+		itemsToCheck := subtree[:1]
+		if opts.CascadeSubtasks {
+			itemsToCheck = subtree
+		}
+		for _, item := range itemsToCheck {
 			if item.ID != taskID && !isTaskUnresolved(item) {
 				continue
 			}
@@ -1127,13 +1153,15 @@ func (e *Engine) CompleteTask(taskID string, completedAt time.Time) (*Task, erro
 			{protocol.EntityTask, taskID, "status", "done"},
 			{protocol.EntityTask, taskID, "completed_at", completedISO},
 		}
-		// Cascade completion to all unfinished descendants in the same transaction.
-		for _, desc := range subtree[1:] {
-			if isTaskUnresolved(desc) {
-				changes = append(changes,
-					localFieldChange{protocol.EntityTask, desc.ID, "status", "done"},
-					localFieldChange{protocol.EntityTask, desc.ID, "completed_at", completedISO},
-				)
+		if opts.CascadeSubtasks {
+			// Cascade completion to all unfinished descendants in the same transaction.
+			for _, desc := range subtree[1:] {
+				if isTaskUnresolved(desc) {
+					changes = append(changes,
+						localFieldChange{protocol.EntityTask, desc.ID, "status", "done"},
+						localFieldChange{protocol.EntityTask, desc.ID, "completed_at", completedISO},
+					)
+				}
 			}
 		}
 

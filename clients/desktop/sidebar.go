@@ -94,29 +94,47 @@ func (a *App) sidebarPane() {
 				})
 		})
 
-		// Scrollable Navigation Sidebar with Things 3 jewel-tone icons
+		// Scrollable Navigation Sidebar with Things 3 jewel-tone icons + Rule 5 drag-to-promote drop zones
+		dropTargetID := ui.NewSignal("")
+		attachSidebarDrop := func(el ui.Element, navTarget string) ui.Element {
+			return el.
+				OnDragOver(func(_ engine.Task, over bool) {
+					if over {
+						dropTargetID.Set(navTarget)
+					} else if dropTargetID.Peek() == navTarget {
+						dropTargetID.Set("")
+					}
+				}).
+				OnDrop(func(dropped engine.Task, _ ui.Point) {
+					dropTargetID.Set("")
+					a.DropTaskOnSidebarTarget(c, dropped, navTarget)
+				}).
+				Style(s.When(func() bool { return dropTargetID.Get() == navTarget }, s.Background(thingsRowSelectedBg), s.Radius(6)))
+		}
+
 		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
 			ui.Sidebar(a.navID, func() {
 				ui.SidebarSection("规划视图", nil, func() {
-					ui.SidebarItem("today", iconStarGold, "今日").Children(func() {
+					attachSidebarDrop(ui.SidebarItem("today", iconStarGold, "今日").Children(func() {
 						ui.Show(func() bool { return a.todayCount.Get() > 0 }, func() {
 							ui.Badge(func() string { return fmt.Sprint(a.todayCount.Get()) })
 						})
-					})
-					ui.SidebarItem("inbox", iconInboxBlue, "收件箱").Children(func() {
+					}), "today")
+					attachSidebarDrop(ui.SidebarItem("inbox", iconInboxBlue, "收件箱").Children(func() {
 						ui.Show(func() bool { return a.inboxCount.Get() > 0 }, func() {
 							ui.Badge(func() string { return fmt.Sprint(a.inboxCount.Get()) })
 						})
-					})
+					}), "inbox")
 					ui.SidebarItem("calendar", iconCalendarCoral, "日程与时间块")
-					ui.SidebarItem("all", iconAnytimeTeal, "全部待办")
+					attachSidebarDrop(ui.SidebarItem("all", iconAnytimeTeal, "全部待办"), "all")
 					ui.SidebarItem("completed", iconLogbookGreen, "已完成")
 				})
 
 				ui.SidebarSection("清单与日历", listsOpen, func() {
 					ui.For(a.lists, func(l engine.List) string { return l.ID }, func(l engine.List) {
 						lCopy := l
-						ui.SidebarItem("list:"+lCopy.ID, iconList, lCopy.Title).
+						targetKey := "list:" + lCopy.ID
+						attachSidebarDrop(ui.SidebarItem(targetKey, iconList, lCopy.Title).
 							ContextMenu(func(m *ui.Menu) {
 								m.Item("删除清单「" + lCopy.Title + "」").Danger().OnClick(func() {
 									a.DeleteEntityWithUndo(c, protocol.EntityList, lCopy.ID, lCopy.Title)
@@ -124,7 +142,7 @@ func (a *App) sidebarPane() {
 							}).
 							Children(func() {
 								ui.Text(listKindLabel(lCopy.Kind)).Style(mutedSmallStyle)
-							})
+							}), targetKey)
 					})
 					ui.Button("+ 新建清单").
 						OnClick(func() { a.showNewListModal.Set(true) }).

@@ -15,6 +15,22 @@ import (
 	"github.com/egoist/mygo/ui/command"
 )
 
+// InspectorTargetKind identifies the entity type currently displayed in the unified Inspector Drawer.
+type InspectorTargetKind int
+
+const (
+	TargetNone InspectorTargetKind = iota
+	TargetProject
+	TargetTask
+	TargetEvent
+)
+
+// InspectorEntry is a single frame on the Inspector Drawer navigation stack.
+type InspectorEntry struct {
+	Kind InspectorTargetKind
+	ID   string
+}
+
 // App holds the AstraiaTodo local-first engine, optional syncer, and reactive MyGo UI state.
 type App struct {
 	eng         *engine.Engine
@@ -39,9 +55,17 @@ type App struct {
 	defaultCalMode *ui.Signal[int]
 
 	// Selection & Filtering
-	selectedTaskID    *ui.Signal[string]
-	selectedEventID   *ui.Signal[string]
-	searchQuery       *ui.Signal[string]
+	inspectorStack            *ui.Signal[[]InspectorEntry]
+	selectedListID            *ui.Signal[string]
+	selectedTaskID            *ui.Signal[string]
+	selectedEventID           *ui.Signal[string]
+	focusRootTaskID           *ui.Signal[string]
+	matchedViewTaskIDs        *ui.Signal[map[string]bool]
+	parentCompletePrompts     *ui.Signal[map[string]bool]
+	pendingParentComplete   *ui.Signal[*engine.Task]
+	suppressAutoOpenTaskID  string
+	lastSyncedInspectorTask string
+	searchQuery               *ui.Signal[string]
 	weekStart         *ui.Signal[time.Time]
 	calViewMode       *ui.Signal[int] // 0=Month, 1=Week, 2=Day
 	calFocusDate      *ui.Signal[time.Time]
@@ -73,6 +97,7 @@ type App struct {
 	activePoolTasks         *ui.Signal[[]engine.Task]
 	taskGraph               *ui.Signal[*TaskGraph]
 	expandedTasks           *ui.Set[string]
+	selectedList            *ui.Signal[*engine.List]
 	selectedTask            *ui.Signal[*engine.Task]
 	selectedTaskParent      *ui.Signal[*engine.Task]
 	selectedEvent           *ui.Signal[*engine.Event]
@@ -109,8 +134,10 @@ type App struct {
 	paletteState      *command.State
 	showNewListModal  *ui.Signal[bool]
 	showNewTagModal   *ui.Signal[bool]
-	showNewEventModal *ui.Signal[bool]
-	showDeleteConfirm *ui.Signal[bool]
+	showNewEventModal     *ui.Signal[bool]
+	showDeleteConfirm       *ui.Signal[bool]
+	showDeleteListConfirm   *ui.Signal[bool]
+	showParentCompleteModal *ui.Signal[bool]
 
 	// Mobile Adaptive UI State
 	mobileTab           *ui.Signal[int] // 0=today, 1=inbox, 2=calendar, 3=all, 4=settings
@@ -199,9 +226,15 @@ func NewApp(eng *engine.Engine, configPath string, cfg ClientConfig, nowFn func(
 		themeMode:      ui.NewSignal(themeModeFromString(cfg.Theme)),
 		defaultCalMode: ui.NewSignal(defCalMode),
 
-		selectedTaskID:    ui.NewSignal(""),
-		selectedEventID:   ui.NewSignal(""),
-		searchQuery:       ui.NewSignal(""),
+		inspectorStack:        ui.NewSignalFunc[[]InspectorEntry](nil, nil),
+		selectedListID:        ui.NewSignal(""),
+		selectedTaskID:        ui.NewSignal(""),
+		selectedEventID:       ui.NewSignal(""),
+		focusRootTaskID:       ui.NewSignal(""),
+		matchedViewTaskIDs:    ui.NewSignalFunc[map[string]bool](nil, nil),
+		parentCompletePrompts: ui.NewSignalFunc[map[string]bool](nil, nil),
+		pendingParentComplete: ui.NewSignalFunc[*engine.Task](nil, nil),
+		searchQuery:           ui.NewSignal(""),
 		weekStart:         ui.NewSignal(monday),
 		calViewMode:       ui.NewSignal(defCalMode),
 		calFocusDate:      ui.NewSignal(focusDay),
@@ -228,6 +261,7 @@ func NewApp(eng *engine.Engine, configPath string, cfg ClientConfig, nowFn func(
 		activePoolTasks:         ui.NewSignalFunc[[]engine.Task](nil, nil),
 		taskGraph:               ui.NewSignalFunc[*TaskGraph](BuildTaskGraph(nil, nil), nil),
 		expandedTasks:           ui.NewSet[string](),
+		selectedList:            ui.NewSignalFunc[*engine.List](nil, nil),
 		selectedTask:            ui.NewSignalFunc[*engine.Task](nil, nil),
 		selectedTaskParent:      ui.NewSignalFunc[*engine.Task](nil, nil),
 		selectedEvent:           ui.NewSignalFunc[*engine.Event](nil, nil),
@@ -269,9 +303,11 @@ func NewApp(eng *engine.Engine, configPath string, cfg ClientConfig, nowFn func(
 			st.Height = 340
 			return st
 		}(),
-		showNewTagModal:   ui.NewSignal(false),
-		showNewEventModal: ui.NewSignal(false),
-		showDeleteConfirm: ui.NewSignal(false),
+		showNewTagModal:       ui.NewSignal(false),
+		showNewEventModal:     ui.NewSignal(false),
+		showDeleteConfirm:       ui.NewSignal(false),
+		showDeleteListConfirm:   ui.NewSignal(false),
+		showParentCompleteModal: ui.NewSignal(false),
 
 		mobileTab:           ui.NewSignal(0),
 		mobileDrawerOpen:    ui.NewSignal(false),
@@ -378,24 +414,184 @@ func (a *App) SetCalendarViewMode(mode int) {
 	a.RefreshAll()
 }
 
-// SelectTaskAndReveal selects taskID for the inspector and opens the mobile inspector sheet on compact screens.
-func (a *App) SelectTaskAndReveal(c *ui.Context, taskID string) {
-	a.selectedEventID.Set("")
-	a.selectedTaskID.Set(taskID)
-	a.RefreshSelection()
-	if taskID != "" && isCompactViewportPeek(c) {
+// inspectorReveal opens the right inspector drawer (desktop split pane or mobile sheet).
+func (a *App) inspectorReveal(c *ui.Context) {
+	if isCompactViewportPeek(c) {
 		a.mobileInspectorOpen.Set(true)
+	} else if !a.showInspector.Peek() {
+		a.showInspector.Set(true)
 	}
 }
 
-// SelectEventAndReveal selects eventID for the inspector and opens the mobile inspector sheet on compact screens.
-func (a *App) SelectEventAndReveal(c *ui.Context, eventID string) {
-	a.selectedTaskID.Set("")
-	a.selectedEventID.Set(eventID)
-	a.RefreshSelection()
-	if eventID != "" && isCompactViewportPeek(c) {
-		a.mobileInspectorOpen.Set(true)
+// syncInspectorTop mirrors the top frame of inspectorStack into selectedListID/selectedTaskID/selectedEventID.
+func (a *App) syncInspectorTop() {
+	stack := a.inspectorStack.Peek()
+	if len(stack) == 0 {
+		a.lastSyncedInspectorTask = ""
+		a.selectedListID.Set("")
+		a.selectedTaskID.Set("")
+		a.selectedEventID.Set("")
+	} else {
+		top := stack[len(stack)-1]
+		switch top.Kind {
+		case TargetProject:
+			a.lastSyncedInspectorTask = ""
+			a.selectedListID.Set(top.ID)
+			a.selectedTaskID.Set("")
+			a.selectedEventID.Set("")
+		case TargetTask:
+			a.lastSyncedInspectorTask = top.ID
+			a.selectedListID.Set("")
+			a.selectedTaskID.Set(top.ID)
+			a.selectedEventID.Set("")
+		case TargetEvent:
+			a.lastSyncedInspectorTask = ""
+			a.selectedListID.Set("")
+			a.selectedTaskID.Set("")
+			a.selectedEventID.Set(top.ID)
+		default:
+			a.lastSyncedInspectorTask = ""
+			a.selectedListID.Set("")
+			a.selectedTaskID.Set("")
+			a.selectedEventID.Set("")
+		}
 	}
+	a.RefreshSelection()
+}
+
+// buildTaskInspectorStack constructs the natural breadcrumb trail [Project?, Ancestors..., Task].
+func (a *App) buildTaskInspectorStack(taskID string) []InspectorEntry {
+	if taskID == "" {
+		return nil
+	}
+	graph := a.taskGraph.Peek()
+	var chain []engine.Task
+	var rootListID string
+	if graph != nil {
+		chain = graph.AncestorChain(taskID)
+		if t, ok := graph.ByID[taskID]; ok {
+			if len(chain) > 0 && chain[0].ListID != nil && *chain[0].ListID != "" {
+				rootListID = *chain[0].ListID
+			} else if t.ListID != nil && *t.ListID != "" {
+				rootListID = *t.ListID
+			}
+		}
+	}
+	if rootListID == "" {
+		if t, err := a.eng.GetTask(taskID); err == nil && !t.Deleted && t.ListID != nil && *t.ListID != "" {
+			rootListID = *t.ListID
+		}
+	}
+	stack := make([]InspectorEntry, 0, len(chain)+2)
+	if rootListID != "" {
+		stack = append(stack, InspectorEntry{Kind: TargetProject, ID: rootListID})
+	}
+	for _, anc := range chain {
+		stack = append(stack, InspectorEntry{Kind: TargetTask, ID: anc.ID})
+	}
+	stack = append(stack, InspectorEntry{Kind: TargetTask, ID: taskID})
+	return stack
+}
+
+// OpenProjectInspector opens the unified Inspector Drawer on a Project (List) summary & metadata form.
+func (a *App) OpenProjectInspector(c *ui.Context, listID string) {
+	if listID == "" {
+		a.CloseInspectorDrawer(c)
+		return
+	}
+	a.inspectorStack.Set([]InspectorEntry{{Kind: TargetProject, ID: listID}})
+	a.syncInspectorTop()
+	a.inspectorReveal(c)
+}
+
+// OpenTaskInspector opens the unified Inspector Drawer on taskID with its full Project/Parent breadcrumb stack.
+func (a *App) OpenTaskInspector(c *ui.Context, taskID string) {
+	if taskID == "" {
+		a.CloseInspectorDrawer(c)
+		return
+	}
+	a.inspectorStack.Set(a.buildTaskInspectorStack(taskID))
+	a.syncInspectorTop()
+	a.inspectorReveal(c)
+}
+
+// PushInspectorTask pushes a subtask (or task) onto the current Inspector Drawer navigation stack
+// so users can drill down inside the drawer and backtrack via breadcrumbs.
+func (a *App) PushInspectorTask(c *ui.Context, taskID string) {
+	if taskID == "" {
+		return
+	}
+	cur := a.inspectorStack.Peek()
+	for i, entry := range cur {
+		if entry.Kind == TargetTask && entry.ID == taskID {
+			a.PopInspectorTo(c, i)
+			return
+		}
+	}
+	if len(cur) == 0 {
+		a.OpenTaskInspector(c, taskID)
+		return
+	}
+	next := make([]InspectorEntry, len(cur)+1)
+	copy(next, cur)
+	next[len(cur)] = InspectorEntry{Kind: TargetTask, ID: taskID}
+	a.inspectorStack.Set(next)
+	a.syncInspectorTop()
+	a.inspectorReveal(c)
+}
+
+// PopInspectorTo truncates the Inspector Drawer navigation stack back to index idx.
+func (a *App) PopInspectorTo(c *ui.Context, idx int) {
+	cur := a.inspectorStack.Peek()
+	if idx < 0 || idx >= len(cur) {
+		return
+	}
+	next := make([]InspectorEntry, idx+1)
+	copy(next, cur[:idx+1])
+	a.inspectorStack.Set(next)
+	a.syncInspectorTop()
+	a.inspectorReveal(c)
+}
+
+// PopInspectorBack pops one level in the Inspector Drawer stack or closes the drawer if at root.
+func (a *App) PopInspectorBack(c *ui.Context) {
+	cur := a.inspectorStack.Peek()
+	if len(cur) > 1 {
+		a.PopInspectorTo(c, len(cur)-2)
+		return
+	}
+	a.CloseInspectorDrawer(c)
+}
+
+// OpenEventInspector opens the unified Inspector Drawer for a Calendar Event.
+func (a *App) OpenEventInspector(c *ui.Context, eventID string) {
+	if eventID == "" {
+		a.CloseInspectorDrawer(c)
+		return
+	}
+	a.inspectorStack.Set([]InspectorEntry{{Kind: TargetEvent, ID: eventID}})
+	a.syncInspectorTop()
+	a.inspectorReveal(c)
+}
+
+// CloseInspectorDrawer clears the active inspector selection/stack and collapses the drawer.
+func (a *App) CloseInspectorDrawer(c *ui.Context) {
+	a.inspectorStack.Set(nil)
+	a.syncInspectorTop()
+	a.mobileInspectorOpen.Set(false)
+	if a.showInspector.Peek() {
+		a.showInspector.Set(false)
+	}
+}
+
+// SelectTaskAndReveal selects taskID for the unified Inspector Drawer and opens it.
+func (a *App) SelectTaskAndReveal(c *ui.Context, taskID string) {
+	a.OpenTaskInspector(c, taskID)
+}
+
+// SelectEventAndReveal selects eventID for the unified Inspector Drawer and opens it.
+func (a *App) SelectEventAndReveal(c *ui.Context, eventID string) {
+	a.OpenEventInspector(c, eventID)
 }
 
 // NavigateMobileTab switches the active workspace view to match mobile bottom tab index idx.
@@ -480,7 +676,8 @@ func (a *App) RefreshAll() {
 
 	allTasks, _ := a.eng.GetAllNonDeletedTasks()
 	allDeps, _ := a.eng.GetAllTaskDependencies()
-	graph := BuildTaskGraph(allTasks, allDeps)
+	tagMap, _ := a.eng.GetAllTaskTagMap()
+	graph := BuildTaskGraph(allTasks, allDeps).WithTaskTags(tagMap)
 	a.taskGraph.Set(graph)
 
 	todayTasks, _ := a.eng.GetMyDayTasks(today)
@@ -532,7 +729,23 @@ func (a *App) RefreshAll() {
 			viewTasks = activePool
 		}
 	}
-	a.tasks.Set(graph.FilterTopLevelForView(nav, q, viewTasks))
+	matched := make(map[string]bool, len(viewTasks))
+	for _, vt := range viewTasks {
+		matched[vt.ID] = true
+	}
+	a.matchedViewTaskIDs.Set(matched)
+
+	focusRoot := a.focusRootTaskID.Peek()
+	if focusRoot != "" {
+		if _, exists := graph.ByID[focusRoot]; exists {
+			a.tasks.Set(graph.Children(focusRoot))
+		} else {
+			a.focusRootTaskID.Set("")
+			a.tasks.Set(graph.FilterTopLevelForView(nav, q, viewTasks))
+		}
+	} else {
+		a.tasks.Set(graph.FilterTopLevelForView(nav, q, viewTasks))
+	}
 
 	// Today view independent Events banner range [today, today+1d)
 	now := a.nowFn()
@@ -570,9 +783,21 @@ func (a *App) RefreshAll() {
 	a.lastPulledSeq.Set(seq)
 }
 
-// RefreshSelection reloads only the currently selected Task/Event inspector signals.
+// RefreshSelection reloads only the currently selected Project/Task/Event inspector signals.
 func (a *App) RefreshSelection() {
 	graph := a.taskGraph.Peek()
+
+	selListID := a.selectedListID.Peek()
+	if selListID != "" {
+		if l, err := a.eng.GetList(selListID); err == nil && !l.Deleted {
+			a.selectedList.Set(&l)
+		} else {
+			a.selectedList.Set(nil)
+		}
+	} else {
+		a.selectedList.Set(nil)
+	}
+
 	selTaskID := a.selectedTaskID.Peek()
 	if selTaskID != "" {
 		if t, err := a.eng.GetTask(selTaskID); err == nil && !t.Deleted {
@@ -943,9 +1168,58 @@ func (a *App) FocusTask(taskID string) {
 		}
 	}
 
-	a.selectedEventID.Set("")
-	a.selectedTaskID.Set(taskID)
+	a.inspectorStack.Set(a.buildTaskInspectorStack(taskID))
+	a.syncInspectorTop()
+	a.showInspector.Set(true)
 	a.RefreshAll()
+}
+
+// FocusSubtaskRoot drills the middle pane into taskID as the temporary root view (Rule 4).
+func (a *App) FocusSubtaskRoot(taskID string) {
+	if taskID == "" {
+		return
+	}
+	a.focusRootTaskID.Set(taskID)
+	a.RefreshAll()
+}
+
+// ExitFocusSubtaskRoot restores the middle pane back to the current navigation view.
+func (a *App) ExitFocusSubtaskRoot() {
+	if a.focusRootTaskID.Peek() == "" {
+		return
+	}
+	a.focusRootTaskID.Set("")
+	a.RefreshAll()
+}
+
+// PromoteSubtaskToTopLevel detaches a subtask from its parent (parent_id = nil) and optionally
+// moves it to targetListID (if non-nil), appending its sort_key at top level (Rule 5).
+func (a *App) PromoteSubtaskToTopLevel(c *ui.Context, t engine.Task, targetListID *string) {
+	fields := map[string]any{
+		"parent_id": nil,
+		"sort_key":  a.nextAppendTaskSortKey(),
+	}
+	if targetListID != nil {
+		if *targetListID == "" {
+			fields["list_id"] = nil
+		} else {
+			fields["list_id"] = *targetListID
+		}
+	}
+	if err := a.eng.UpdateTaskFields(t.ID, fields); err != nil {
+		if c != nil {
+			c.Toast("升级为独立任务失败: " + err.Error())
+		}
+		return
+	}
+	a.RefreshAll()
+	if a.showInspector.Peek() && a.selectedTaskID.Peek() == t.ID {
+		a.inspectorStack.Set(a.buildTaskInspectorStack(t.ID))
+		a.syncInspectorTop()
+	}
+	if c != nil {
+		c.Toast("已将「" + t.Title + "」升级为独立任务")
+	}
 }
 
 // AddSubtask creates a full-featured child Task under parentID, auto-expands parentID,
@@ -956,9 +1230,17 @@ func (a *App) AddSubtask(c *ui.Context, parentID, title string) (engine.Task, er
 		return engine.Task{}, fmt.Errorf("子任务标题不能为空")
 	}
 	pid := parentID
+	var listID *string
+	if g := a.taskGraph.Peek(); g != nil {
+		if p, ok := g.ByID[parentID]; ok && p.ListID != nil && *p.ListID != "" {
+			lid := *p.ListID
+			listID = &lid
+		}
+	}
 	created, err := a.eng.CreateTask(engine.Task{
 		Title:    trimmed,
 		ParentID: &pid,
+		ListID:   listID,
 	})
 	if err != nil {
 		if c != nil {
@@ -967,8 +1249,227 @@ func (a *App) AddSubtask(c *ui.Context, parentID, title string) (engine.Task, er
 		return engine.Task{}, err
 	}
 	a.expandedTasks.Add(parentID)
+	a.dismissParentCompletePrompt(parentID)
 	a.RefreshAll()
 	return created, nil
+}
+
+func (a *App) showParentCompletePrompt(parentID string) {
+	if parentID == "" {
+		return
+	}
+	cur := a.parentCompletePrompts.Peek()
+	next := make(map[string]bool, len(cur)+1)
+	for k, v := range cur {
+		next[k] = v
+	}
+	next[parentID] = true
+	a.parentCompletePrompts.Set(next)
+}
+
+func (a *App) dismissParentCompletePrompt(parentID string) {
+	cur := a.parentCompletePrompts.Peek()
+	if !cur[parentID] {
+		return
+	}
+	next := make(map[string]bool, len(cur))
+	for k, v := range cur {
+		if k != parentID {
+			next[k] = v
+		}
+	}
+	a.parentCompletePrompts.Set(next)
+}
+
+// IndentSelectedTask handles Tab (Rule 5): indents the selected task to become a child
+// of its immediate preceding sibling, preserving Fractional Indexing order.
+func (a *App) IndentSelectedTask(c *ui.Context) bool {
+	selID := a.selectedTaskID.Peek()
+	if selID == "" {
+		return false
+	}
+	graph := a.taskGraph.Peek()
+	if graph == nil {
+		return false
+	}
+	cur, ok := graph.ByID[selID]
+	if !ok {
+		return false
+	}
+
+	var siblings []engine.Task
+	if cur.ParentID != nil && *cur.ParentID != "" {
+		siblings = graph.Children(*cur.ParentID)
+	} else {
+		siblings = a.tasks.Peek()
+	}
+
+	idx := -1
+	for i := range siblings {
+		if siblings[i].ID == selID {
+			idx = i
+			break
+		}
+	}
+	if idx <= 0 {
+		return false
+	}
+	prevSib := siblings[idx-1]
+	if prevSib.ID == cur.ID || graph.SubtreeIDs(cur.ID)[prevSib.ID] {
+		return false
+	}
+
+	lastKey := ""
+	for _, ch := range graph.Children(prevSib.ID) {
+		if ch.SortKey > lastKey {
+			lastKey = ch.SortKey
+		}
+	}
+	newKey, err := protocol.KeyBetween(lastKey, "")
+	if err != nil {
+		newKey = protocol.InitialKey()
+	}
+
+	fields := map[string]any{
+		"parent_id": prevSib.ID,
+		"sort_key":  newKey,
+	}
+	if prevSib.ListID != nil && *prevSib.ListID != "" && (cur.ListID == nil || *cur.ListID == "") {
+		fields["list_id"] = *prevSib.ListID
+	}
+	if err := a.eng.UpdateTaskFields(cur.ID, fields); err != nil {
+		if c != nil {
+			c.Toast("缩进子任务失败: " + err.Error())
+		}
+		return false
+	}
+	a.expandedTasks.Add(prevSib.ID)
+	a.dismissParentCompletePrompt(prevSib.ID)
+	a.RefreshAll()
+	if a.showInspector.Peek() && a.selectedTaskID.Peek() == cur.ID {
+		a.inspectorStack.Set(a.buildTaskInspectorStack(cur.ID))
+		a.syncInspectorTop()
+	}
+	if c != nil {
+		c.Toast("已将「" + cur.Title + "」缩进至「" + prevSib.Title + "」下")
+	}
+	return true
+}
+
+// OutdentSelectedTask handles Shift+Tab (Rule 5): promotes the selected task one level up
+// (attaching it to its grandparent, or to top level if its parent is a root task).
+func (a *App) OutdentSelectedTask(c *ui.Context) bool {
+	selID := a.selectedTaskID.Peek()
+	if selID == "" {
+		return false
+	}
+	graph := a.taskGraph.Peek()
+	if graph == nil {
+		return false
+	}
+	cur, ok := graph.ByID[selID]
+	if !ok || cur.ParentID == nil || *cur.ParentID == "" {
+		return false
+	}
+
+	var newParentVal any
+	var newSortKey string
+	if oldParent, hasParent := graph.ByID[*cur.ParentID]; hasParent && oldParent.ParentID != nil && *oldParent.ParentID != "" {
+		gpID := *oldParent.ParentID
+		newParentVal = gpID
+		gpChildren := graph.Children(gpID)
+		var prevKey, nextKey string
+		for i, ch := range gpChildren {
+			if ch.ID == oldParent.ID {
+				prevKey = ch.SortKey
+				if i+1 < len(gpChildren) {
+					nextKey = gpChildren[i+1].SortKey
+				}
+				break
+			}
+		}
+		if k, err := protocol.KeyBetween(prevKey, nextKey); err == nil {
+			newSortKey = k
+		} else {
+			newSortKey = a.nextAppendTaskSortKey()
+		}
+	} else {
+		newParentVal = nil
+		newSortKey = a.nextAppendTaskSortKey()
+	}
+
+	if err := a.eng.UpdateTaskFields(cur.ID, map[string]any{
+		"parent_id": newParentVal,
+		"sort_key":  newSortKey,
+	}); err != nil {
+		if c != nil {
+			c.Toast("提升层级失败: " + err.Error())
+		}
+		return false
+	}
+	a.RefreshAll()
+	if a.showInspector.Peek() && a.selectedTaskID.Peek() == cur.ID {
+		a.inspectorStack.Set(a.buildTaskInspectorStack(cur.ID))
+		a.syncInspectorTop()
+	}
+	if c != nil {
+		if newParentVal == nil {
+			c.Toast("已将「" + cur.Title + "」提升为独立顶级任务")
+		} else {
+			c.Toast("已提升「" + cur.Title + "」层级")
+		}
+	}
+	return true
+}
+
+// DropTaskOnSidebarTarget handles Rule 5 drag-and-drop onto left sidebar smart views or lists,
+// clearing parent_id (promoting subtasks to standalone top-level tasks) and applying destination metadata.
+func (a *App) DropTaskOnSidebarTarget(c *ui.Context, dropped engine.Task, navTarget string) {
+	fields := map[string]any{
+		"parent_id": nil,
+		"sort_key":  a.nextAppendTaskSortKey(),
+	}
+	destLabel := ""
+	switch {
+	case navTarget == "inbox":
+		fields["list_id"] = nil
+		destLabel = "收件箱"
+	case navTarget == "today":
+		fields["start_date"] = a.todayStr()
+		destLabel = "今日"
+	case navTarget == "all":
+		destLabel = "全部待办"
+	case strings.HasPrefix(navTarget, "list:"):
+		lid := strings.TrimPrefix(navTarget, "list:")
+		fields["list_id"] = lid
+		destLabel = "所选清单"
+		for _, l := range a.lists.Peek() {
+			if l.ID == lid {
+				destLabel = l.Title
+				break
+			}
+		}
+	default:
+		return
+	}
+	if err := a.eng.UpdateTaskFields(dropped.ID, fields); err != nil {
+		if c != nil {
+			c.Toast("移动任务失败: " + err.Error())
+		}
+		return
+	}
+	a.RefreshAll()
+	if a.showInspector.Peek() && a.selectedTaskID.Peek() == dropped.ID {
+		a.inspectorStack.Set(a.buildTaskInspectorStack(dropped.ID))
+		a.syncInspectorTop()
+	}
+	if c != nil {
+		if dropped.ParentID != nil && *dropped.ParentID != "" {
+			c.Toast("已将「" + dropped.Title + "」升级为独立任务并移至「" + destLabel + "」")
+		} else {
+			c.Toast("已将「" + dropped.Title + "」移至「" + destLabel + "」")
+		}
+	}
 }
 
 // MoveSubtaskSibling moves childID up (delta < 0) or down (delta > 0) among its direct
@@ -1029,41 +1530,70 @@ func (a *App) MoveSubtaskSibling(c *ui.Context, parentID, childID string, delta 
 	a.RefreshAll()
 }
 
-// CompleteOrToggleTask toggles completion on task t; enforces hard dependency lock,
-// cascades completion to unfinished descendants, and spawns recurring next occurrences.
-func (a *App) CompleteOrToggleTask(c *ui.Context, t engine.Task, done bool) bool {
-	if done {
-		nextTask, err := a.eng.CompleteTask(t.ID, a.nowFn())
-		if err != nil {
-			if be, ok := engine.AsBlockedError(err); ok {
-				a.RefreshAll()
-				if c != nil {
-					if len(be.Blockers) > 0 {
-						firstBlockerID := be.Blockers[0].ID
-						c.ToastAction(be.Error(), "前往前置", func() {
-							a.FocusTask(firstBlockerID)
-						})
-					} else {
-						c.Toast(be.Error())
-					}
-				}
-				return false
-			}
-			if c != nil {
-				c.Toast("完成任务失败: " + err.Error())
-			}
+// completeTaskExecuted performs the actual completion mutation, enforces hard dependency locks,
+// clears stale prompts, and surfaces Rule 3 gentle prompt when the last subtask of an active parent finishes.
+func (a *App) completeTaskExecuted(c *ui.Context, t engine.Task, cascade bool) bool {
+	nextTask, err := a.eng.CompleteTaskWithOptions(t.ID, a.nowFn(), engine.CompleteTaskOptions{
+		CascadeSubtasks: cascade,
+	})
+	if err != nil {
+		if be, ok := engine.AsBlockedError(err); ok {
 			a.RefreshAll()
+			if c != nil {
+				if len(be.Blockers) > 0 {
+					firstBlockerID := be.Blockers[0].ID
+					c.ToastAction(be.Error(), "前往前置", func() {
+						a.FocusTask(firstBlockerID)
+					})
+				} else {
+					c.Toast(be.Error())
+				}
+			}
 			return false
 		}
-		a.RefreshAll()
 		if c != nil {
-			if nextTask != nil && nextTask.DueDate != nil {
-				c.Toast(fmt.Sprintf("已完成「%s」，已生成下期任务 (%s)", t.Title, *nextTask.DueDate))
-			} else {
-				c.Toast("已完成「" + t.Title + "」")
+			c.Toast("完成任务失败: " + err.Error())
+		}
+		a.RefreshAll()
+		return false
+	}
+	a.dismissParentCompletePrompt(t.ID)
+	a.RefreshAll()
+
+	// Rule 3: When finishing the last unresolved subtask of an active parent, NEVER auto-complete
+	// the parent silently; instead surface a gentle dismissible prompt bar on the parent.
+	if t.ParentID != nil && *t.ParentID != "" {
+		if g := a.taskGraph.Peek(); g != nil {
+			if parent, ok := g.ByID[*t.ParentID]; ok && parent.Status != "done" && parent.Status != "canceled" {
+				if g.UnfinishedDescendantCount(parent.ID) == 0 {
+					a.showParentCompletePrompt(parent.ID)
+				}
 			}
 		}
-		return true
+	}
+
+	if c != nil {
+		if nextTask != nil && nextTask.DueDate != nil {
+			c.Toast(fmt.Sprintf("已完成「%s」，已生成下期任务 (%s)", t.Title, *nextTask.DueDate))
+		} else {
+			c.Toast("已完成「" + t.Title + "」")
+		}
+	}
+	return true
+}
+
+// CompleteOrToggleTask toggles completion on task t with Rule 3 gentle parent-child semantics:
+// - Checking a parent with unresolved subtasks opens a confirmation modal instead of silently cascading.
+// - Completing the last subtask of an active parent shows a gentle inline prompt instead of auto-completing the parent.
+func (a *App) CompleteOrToggleTask(c *ui.Context, t engine.Task, done bool) bool {
+	if done {
+		if g := a.taskGraph.Peek(); g != nil && g.UnfinishedDescendantCount(t.ID) > 0 {
+			cp := t
+			a.pendingParentComplete.Set(&cp)
+			a.showParentCompleteModal.Set(true)
+			return false
+		}
+		return a.completeTaskExecuted(c, t, false)
 	}
 	if err := a.eng.UpdateTaskFields(t.ID, map[string]any{
 		"status":       "todo",
@@ -1073,6 +1603,9 @@ func (a *App) CompleteOrToggleTask(c *ui.Context, t engine.Task, done bool) bool
 			c.Toast("更新失败: " + err.Error())
 		}
 		return false
+	}
+	if t.ParentID != nil && *t.ParentID != "" {
+		a.dismissParentCompletePrompt(*t.ParentID)
 	}
 	a.RefreshAll()
 	return true
@@ -1086,12 +1619,47 @@ func (a *App) DeleteEntityWithUndo(c *ui.Context, entityType, entityID, toastLab
 		}
 		return
 	}
+	// Prune deleted entity from inspectorStack (popping back to parent if any, or closing drawer).
+	if stack := a.inspectorStack.Peek(); len(stack) > 0 {
+		var targetKind InspectorTargetKind
+		switch entityType {
+		case protocol.EntityList:
+			targetKind = TargetProject
+		case protocol.EntityTask:
+			targetKind = TargetTask
+		case protocol.EntityEvent:
+			targetKind = TargetEvent
+		}
+		if targetKind != TargetNone {
+			cutIdx := -1
+			for i, entry := range stack {
+				if entry.Kind == targetKind && entry.ID == entityID {
+					cutIdx = i
+					break
+				}
+			}
+			if cutIdx >= 0 {
+				if cutIdx == 0 {
+					a.CloseInspectorDrawer(c)
+				} else {
+					a.PopInspectorTo(c, cutIdx-1)
+				}
+			}
+		}
+	}
+	if entityType == protocol.EntityTask && a.focusRootTaskID.Peek() == entityID {
+		a.focusRootTaskID.Set("")
+	}
 	if entityType == protocol.EntityTask && a.selectedTaskID.Peek() == entityID {
 		a.selectedTaskID.Set("")
 		a.mobileInspectorOpen.Set(false)
 	}
 	if entityType == protocol.EntityEvent && a.selectedEventID.Peek() == entityID {
 		a.selectedEventID.Set("")
+		a.mobileInspectorOpen.Set(false)
+	}
+	if entityType == protocol.EntityList && a.selectedListID.Peek() == entityID {
+		a.selectedListID.Set("")
 		a.mobileInspectorOpen.Set(false)
 	}
 	if entityType == protocol.EntityList && a.navID.Peek() == "list:"+entityID {
@@ -1221,6 +1789,17 @@ func (a *App) CreateFromQuickEntry(c *ui.Context, rawTitle string, explicitPrio 
 		lid := strings.TrimPrefix(nav, "list:")
 		listID = &lid
 	}
+	var focusParentID *string
+	if fr := a.focusRootTaskID.Peek(); fr != "" {
+		fp := fr
+		focusParentID = &fp
+		if g := a.taskGraph.Peek(); g != nil {
+			if ft, ok := g.ByID[fr]; ok && ft.ListID != nil && *ft.ListID != "" {
+				lid := *ft.ListID
+				listID = &lid
+			}
+		}
+	}
 
 	// Event mode ("日程: ...")
 	if parsed.IsEvent {
@@ -1288,6 +1867,7 @@ func (a *App) CreateFromQuickEntry(c *ui.Context, rawTitle string, explicitPrio 
 		}
 		_, inst, err := a.eng.CreateRecurringTask(engine.Task{
 			ListID:    listID,
+			ParentID:  focusParentID,
 			Title:     title,
 			Priority:  prio,
 			SortKey:   a.nextAppendTaskSortKey(),
@@ -1302,6 +1882,7 @@ func (a *App) CreateFromQuickEntry(c *ui.Context, rawTitle string, explicitPrio 
 	} else {
 		t := engine.Task{
 			ListID:   listID,
+			ParentID: focusParentID,
 			Title:    title,
 			Priority: prio,
 			SortKey:  a.nextAppendTaskSortKey(),
@@ -1328,9 +1909,15 @@ func (a *App) CreateFromQuickEntry(c *ui.Context, rawTitle string, explicitPrio 
 		}
 	}
 
+	a.suppressAutoOpenTaskID = taskID
+	a.selectedListID.Set("")
 	a.selectedEventID.Set("")
 	a.selectedTaskID.Set(taskID)
 	a.RefreshAll()
+	if a.showInspector.Peek() {
+		a.inspectorStack.Set(a.buildTaskInspectorStack(taskID))
+		a.syncInspectorTop()
+	}
 	if c != nil && parsed.RRule != "" {
 		c.Toast("已创建重复任务「" + title + "」")
 	}

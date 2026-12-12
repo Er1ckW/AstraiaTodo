@@ -97,12 +97,64 @@ func (a *App) View() {
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
 		if isCompactViewportPeek(c) {
-			if a.selectedTaskID.Peek() != "" || a.selectedEventID.Peek() != "" {
+			if a.selectedListID.Peek() != "" || a.selectedTaskID.Peek() != "" || a.selectedEventID.Peek() != "" {
 				a.mobileInspectorOpen.Set(!a.mobileInspectorOpen.Peek())
 			}
 			return
 		}
 		a.ToggleInspector()
+	})
+	ui.Shortcut(0, ui.KeyTab, func() {
+		if c.FocusTakesText() ||
+			a.navID.Peek() == "calendar" ||
+			a.navID.Peek() == "settings" ||
+			a.paletteState.Open.Peek() ||
+			a.showNewListModal.Peek() ||
+			a.showNewTagModal.Peek() ||
+			a.showNewEventModal.Peek() ||
+			a.showDeleteConfirm.Peek() ||
+			a.showDeleteListConfirm.Peek() ||
+			a.showParentCompleteModal.Peek() {
+			return
+		}
+		a.IndentSelectedTask(c)
+	})
+	ui.Shortcut(ui.Shift, ui.KeyTab, func() {
+		if c.FocusTakesText() ||
+			a.navID.Peek() == "calendar" ||
+			a.navID.Peek() == "settings" ||
+			a.paletteState.Open.Peek() ||
+			a.showNewListModal.Peek() ||
+			a.showNewTagModal.Peek() ||
+			a.showNewEventModal.Peek() ||
+			a.showDeleteConfirm.Peek() ||
+			a.showDeleteListConfirm.Peek() ||
+			a.showParentCompleteModal.Peek() {
+			return
+		}
+		a.OutdentSelectedTask(c)
+	})
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		// Do not swallow Esc while any modal dialog or command palette is open.
+		if a.paletteState.Open.Peek() ||
+			a.showNewListModal.Peek() ||
+			a.showNewTagModal.Peek() ||
+			a.showNewEventModal.Peek() ||
+			a.showDeleteConfirm.Peek() ||
+			a.showDeleteListConfirm.Peek() ||
+			a.showParentCompleteModal.Peek() ||
+			a.pendingParentComplete.Peek() != nil {
+			return
+		}
+		if isCompactViewportPeek(c) {
+			if a.mobileInspectorOpen.Peek() {
+				a.CloseInspectorDrawer(c)
+			}
+			return
+		}
+		if a.showInspector.Peek() {
+			a.CloseInspectorDrawer(c)
+		}
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyR, func() {
 		if a.vaultUnlocked.Peek() {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -22,6 +23,50 @@ func (a *App) renderDialogs() {
 	a.newListDialog(c)
 	a.newTagDialog(c)
 	a.newEventDialog(c)
+	a.parentCompleteDialog(c)
+}
+
+// parentCompleteDialog implements Rule 3 confirmation when checking a parent task
+// that still has unresolved subtasks.
+func (a *App) parentCompleteDialog(c *ui.Context) {
+	ui.Dialog(a.showParentCompleteModal, func(panel ui.Element) {
+		panel.Style(s.Width(modalPanelWidth(c, 420)), s.MaxWidth(s.Percent(94)), s.Padding(18), s.Gap(12))
+		pt := a.pendingParentComplete.Peek()
+		title := ""
+		unfinished := 0
+		if pt != nil {
+			title = pt.Title
+			if g := a.taskGraph.Peek(); g != nil {
+				unfinished = g.UnfinishedDescendantCount(pt.ID)
+			}
+		}
+		ui.Text("包含未完成的子任务").Style(s.FontSize(16), s.FontWeight(s.Bold))
+		ui.Text(fmt.Sprintf("「%s」还有 %d 个未完成子任务，请选择完成方式：", title, unfinished)).
+			Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+
+		closeDialog := func() {
+			a.showParentCompleteModal.Set(false)
+			a.pendingParentComplete.Set(nil)
+		}
+
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Justify(s.End), s.Gap(8)).Children(func() {
+			ui.Button("取消").OnClick(closeDialog)
+			ui.Button("仅完成父任务").OnClick(func() {
+				cur := a.pendingParentComplete.Peek()
+				closeDialog()
+				if cur != nil {
+					a.completeTaskExecuted(c, *cur, false)
+				}
+			})
+			ui.PrimaryButton("连带完成所有子任务").OnClick(func() {
+				cur := a.pendingParentComplete.Peek()
+				closeDialog()
+				if cur != nil {
+					a.completeTaskExecuted(c, *cur, true)
+				}
+			})
+		})
+	})
 }
 
 func (a *App) newListDialog(c *ui.Context) {

@@ -24,9 +24,10 @@ type ClientConfig struct {
 	DefaultCalView string              `json:"default_cal_view,omitempty"` // "month" | "week" | "day"
 }
 
-// ShowInspectorDefault reports whether the right inspector should be visible.
+// ShowInspectorDefault reports whether the right inspector should be visible on launch.
+// Defaults to false so desktop starts with a clean list view until an entity is selected.
 func (c ClientConfig) ShowInspectorDefault() bool {
-	return c.ShowInspector == nil || *c.ShowInspector
+	return c.ShowInspector != nil && *c.ShowInspector
 }
 
 func calViewModeFromString(v string) int {

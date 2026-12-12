@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"astraia-todo/pkg/engine"
 
@@ -96,6 +97,20 @@ func (a *App) mobileShellView(c *ui.Context) {
 							})
 					},
 					Trailing: func() {
+						ui.Show(func() bool { return strings.HasPrefix(a.navID.Get(), "list:") }, func() {
+							ui.Button("").
+								Label("查看项目详情").
+								OnClick(func() {
+									nav := a.navID.Peek()
+									if strings.HasPrefix(nav, "list:") {
+										a.OpenProjectInspector(c, strings.TrimPrefix(nav, "list:"))
+									}
+								}).
+								Style(s.Padding(6, 8), s.Background(s.Transparent), s.BorderWidth(0)).
+								Children(func() {
+									ui.Icon(iconInfo).Style(s.Width(18), s.Height(18), s.TextColor(thingsBlue))
+								})
+						})
 						ui.Show(func() bool { return a.navID.Get() == "calendar" }, func() {
 							ui.Button("待排期").
 								Label("打开待排期任务").

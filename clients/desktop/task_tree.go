@@ -23,6 +23,7 @@ type TaskGraph struct {
 	ExplicitPrereqs    map[string][]engine.Task
 	ExplicitDependents map[string][]engine.Task
 	DepEdgeSet         map[string]bool
+	TagsByTaskID       map[string][]engine.Tag
 }
 
 func isTaskResolved(t engine.Task) bool {
@@ -88,6 +89,134 @@ func BuildTaskGraph(allTasks []engine.Task, allDeps []engine.TaskDependency) *Ta
 		sortTasksStable(g.ExplicitDependents[id])
 	}
 	return g
+}
+
+// WithTaskTags attaches preloaded active task-to-tag associations to g.
+func (g *TaskGraph) WithTaskTags(m map[string][]engine.Tag) *TaskGraph {
+	if g == nil {
+		return nil
+	}
+	g.TagsByTaskID = m
+	return g
+}
+
+// Tags returns the active tags attached to taskID.
+func (g *TaskGraph) Tags(taskID string) []engine.Tag {
+	if g == nil || g.TagsByTaskID == nil {
+		return nil
+	}
+	return g.TagsByTaskID[taskID]
+}
+
+// HasExtendedMetadata reports whether taskID has any extended fields set
+// (due_date, non-empty notes, tags, or nested child subtasks).
+func (g *TaskGraph) HasExtendedMetadata(taskID string) bool {
+	if g == nil {
+		return false
+	}
+	t, ok := g.ByID[taskID]
+	if !ok {
+		return false
+	}
+	if t.DueDate != nil && strings.TrimSpace(*t.DueDate) != "" {
+		return true
+	}
+	if strings.TrimSpace(t.Notes) != "" {
+		return true
+	}
+	if len(g.Tags(taskID)) > 0 {
+		return true
+	}
+	if len(g.ChildrenByParent[taskID]) > 0 {
+		return true
+	}
+	return false
+}
+
+// AncestorChain returns ancestors of taskID ordered from root-most down to immediate parent.
+func (g *TaskGraph) AncestorChain(taskID string) []engine.Task {
+	ids := g.AncestorIDs(taskID)
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]engine.Task, 0, len(ids))
+	for i := len(ids) - 1; i >= 0; i-- {
+		if t, ok := g.ByID[ids[i]]; ok {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// UnfinishedDescendantCount returns the number of unresolved descendants under taskID.
+func (g *TaskGraph) UnfinishedDescendantCount(taskID string) int {
+	done, total := g.SubtaskStats(taskID)
+	if total <= done {
+		return 0
+	}
+	return total - done
+}
+
+// HasMatchedDescendant reports whether any non-deleted descendant of taskID is present in matched.
+func (g *TaskGraph) HasMatchedDescendant(taskID string, matched map[string]bool) bool {
+	if g == nil || len(matched) == 0 {
+		return false
+	}
+	seen := map[string]bool{taskID: true}
+	queue := []string{taskID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, ch := range g.ChildrenByParent[cur] {
+			if seen[ch.ID] {
+				continue
+			}
+			if matched[ch.ID] {
+				return true
+			}
+			seen[ch.ID] = true
+			queue = append(queue, ch.ID)
+		}
+	}
+	return false
+}
+
+// MatchedBranchChildren returns direct children of parentID that are either in matched themselves
+// or have a descendant in matched (for Rule 2 contextual smart folding).
+func (g *TaskGraph) MatchedBranchChildren(parentID string, matched map[string]bool) []engine.Task {
+	if g == nil || len(matched) == 0 {
+		return nil
+	}
+	var out []engine.Task
+	for _, ch := range g.ChildrenByParent[parentID] {
+		if matched[ch.ID] || g.HasMatchedDescendant(ch.ID, matched) {
+			out = append(out, ch)
+		}
+	}
+	return out
+}
+
+// ListTaskStats returns (done, total) counts of non-deleted tasks belonging to listID
+// (directly via list_id or indirectly via their root ancestor's list_id).
+func (g *TaskGraph) ListTaskStats(listID string) (done, total int) {
+	if g == nil || listID == "" {
+		return 0, 0
+	}
+	for _, t := range g.ByID {
+		belongs := t.ListID != nil && *t.ListID == listID
+		if !belongs && t.ParentID != nil && *t.ParentID != "" {
+			if chain := g.AncestorChain(t.ID); len(chain) > 0 && chain[0].ListID != nil && *chain[0].ListID == listID {
+				belongs = true
+			}
+		}
+		if belongs {
+			total++
+			if isTaskResolved(t) {
+				done++
+			}
+		}
+	}
+	return done, total
 }
 
 // Children returns the direct non-deleted subtasks of parentID in sort_key order.

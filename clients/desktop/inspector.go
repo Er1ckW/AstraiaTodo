@@ -11,6 +11,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/richtext"
 )
 
 var (
@@ -115,27 +116,35 @@ func (a *App) inspectorPane() {
 				s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(s.Palette.Border),
 			).Children(func() {
-				ui.Text("属性面板").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
+				ui.Text("详情抽屉").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
 				ui.Button("").
 					Label("隐藏详情栏").
-					Tooltip("隐藏右侧属性栏 (⌘\\)").
-					OnClick(func() { a.setShowInspector(false) }).
+					Tooltip("收起右侧详情抽屉 (Esc / ⌘\\)").
+					OnClick(func() { a.CloseInspectorDrawer(c) }).
 					Style(s.Padding(4, 6)).
 					Children(func() {
 						ui.Icon(iconPanelRight).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
 					})
 			})
 		}
+		a.inspectorBreadcrumbBar(c)
 		ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 			ui.DynamicOn(func() string {
+				lid := a.selectedListID.Get()
+				sl := a.selectedList.Get()
 				tid := a.selectedTaskID.Get()
 				eid := a.selectedEventID.Get()
 				st := a.selectedTask.Get()
 				ev := a.selectedEvent.Get()
 				g := a.taskGraph.Get()
 				wpCount := len(a.workdayProfiles.Get())
-				return fmt.Sprintf("t=%s(%p)|e=%s(%p)|g=%p|wp=%d", tid, st, eid, ev, g, wpCount)
+				stackLen := len(a.inspectorStack.Get())
+				return fmt.Sprintf("l=%s(%p)|t=%s(%p)|e=%s(%p)|g=%p|wp=%d|st=%d", lid, sl, tid, st, eid, ev, g, wpCount, stackLen)
 			}, func(_ string) {
+				if l := a.selectedList.Peek(); l != nil {
+					a.projectInspector(c, *l)
+					return
+				}
 				if t := a.selectedTask.Peek(); t != nil {
 					a.taskInspector(c, *t)
 					return
@@ -146,7 +155,7 @@ func (a *App) inspectorPane() {
 				}
 				ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(8)).Children(func() {
 					ui.Text("未选中事项").Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
-					ui.Text("点击任意任务（含子任务）或日程以编辑属性、日期、依赖与时间块；在中间栏展开任务可管理备注与子任务").
+					ui.Text("点击项目标题、任意任务、子任务或日程以在抽屉中查看与编辑完整属性；按 Esc 可快速收起抽屉").
 						Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.Center))
 				})
 			})
@@ -200,6 +209,54 @@ func (a *App) taskInspector(c *ui.Context, t engine.Task) {
 	tbDateSig := ui.NewSignal(a.todayStr())
 	tbStartSig := ui.NewSignal("14:00")
 	tbEndSig := ui.NewSignal("15:00")
+
+	// Live-Rendering Markdown Notes editor state (auto-saves silently to SQLite)
+	notesDoc := richtext.NewDocument(richtext.ParseMarkdown(t.Notes))
+	notesSourceMode := ui.NewSignal(false)
+	notesRawSig := ui.NewSignal(t.Notes)
+	lastSavedNotes := t.Notes
+	saveNotesQuiet := func(md string) {
+		if md == lastSavedNotes {
+			return
+		}
+		lastSavedNotes = md
+		if err := a.eng.UpdateTaskFields(t.ID, map[string]any{"notes": md}); err != nil {
+			c.Toast("保存备注失败: " + err.Error())
+			return
+		}
+		if g := a.taskGraph.Peek(); g != nil {
+			if cur, ok := g.ByID[t.ID]; ok {
+				cur.Notes = md
+				g.ByID[t.ID] = cur
+			}
+		}
+		if n, err := a.eng.PendingDeltaCount(); err == nil {
+			a.pendingCount.Set(n)
+		}
+	}
+
+	firstRawNotes := true
+	ui.Watch(notesRawSig.Get, func(md, _ string) {
+		if firstRawNotes {
+			firstRawNotes = false
+			return
+		}
+		if notesSourceMode.Peek() {
+			saveNotesQuiet(md)
+		}
+	})
+
+	// Quick-add direct subtask state inside Inspector Drawer
+	newSubSig := ui.NewSignal("")
+	addDrawerSubtask := func() {
+		raw := strings.TrimSpace(newSubSig.Peek())
+		if raw == "" {
+			return
+		}
+		if _, err := a.AddSubtask(c, t.ID, raw); err == nil {
+			newSubSig.Set("")
+		}
+	}
 
 	// Eligible explicit prerequisites for dropdown
 	eligible := graph.EligiblePrerequisites(t.ID)
@@ -290,8 +347,14 @@ func (a *App) taskInspector(c *ui.Context, t engine.Task) {
 	})
 
 	saveBasics := func() {
+		md := notesDoc.Text().Markdown()
+		if notesSourceMode.Peek() {
+			md = notesRawSig.Peek()
+		}
+		lastSavedNotes = md
 		fields := map[string]any{
 			"title": strings.TrimSpace(titleSig.Peek()),
+			"notes": md,
 		}
 		if d := strings.TrimSpace(dueSig.Peek()); d != "" {
 			fields["due_date"] = d
@@ -330,31 +393,6 @@ func (a *App) taskInspector(c *ui.Context, t engine.Task) {
 				})
 			})
 
-			// Parent Breadcrumb (when viewing a first-class subtask)
-			if parentTask != nil {
-				pID := parentTask.ID
-				pTitle := parentTask.Title
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.Padding(8, 10),
-					s.Gap(4),
-					s.Radius(8),
-					s.Background(thingsPillBg),
-				).Children(func() {
-					ui.Text("所属父任务").Style(fieldLabelStyle)
-					ui.Button("↑ " + pTitle).
-						Label("返回父任务: " + pTitle).
-						OnClick(func() { a.FocusTask(pID) }).
-						Style(
-							s.Width(s.Fill),
-							s.Padding(4, 8),
-							s.FontSize(12),
-							s.FontWeight(s.Medium),
-							s.Justify(s.Start),
-						)
-				})
-			}
-
 			// Hard-Blocked Warning Banner
 			if !isDone && len(blockers) > 0 {
 				ui.Column().Style(
@@ -386,6 +424,90 @@ func (a *App) taskInspector(c *ui.Context, t engine.Task) {
 			inspectorField("标题", func() {
 				ui.TextInput(titleSig).Placeholder("任务标题").OnSubmit(saveBasics).Label("详情任务标题").Style(s.Width(s.Fill))
 			})
+
+			// Live-Rendering Markdown Notes section (auto-saved)
+			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(4)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+					ui.Text("备注 (Markdown)").Style(fieldLabelStyle)
+					ui.Button(func() string {
+						if notesSourceMode.Get() {
+							return "预览"
+						}
+						return "源码"
+					}).
+						Label("切换详情备注模式: "+t.Title).
+						OnClick(func() {
+							if !notesSourceMode.Peek() {
+								notesRawSig.Set(notesDoc.Text().Markdown())
+								notesSourceMode.Set(true)
+							} else {
+								md := notesRawSig.Peek()
+								notesDoc.SetText(richtext.ParseMarkdown(md))
+								saveNotesQuiet(md)
+								notesSourceMode.Set(false)
+							}
+						}).
+						Style(s.Padding(1, 6), s.FontSize(11), s.Background(s.Transparent), s.BorderWidth(0), s.TextColor(s.Palette.TextMuted))
+				})
+				ui.Show(
+					notesSourceMode,
+					func() {
+						ui.TextArea(notesRawSig).
+							Placeholder("使用 Markdown 记录备注、清单与链接…").
+							Label("详情备注源码: "+t.Title).
+							Style(s.Width(s.Fill), s.MinHeight(88), s.Background(s.Palette.Background))
+					},
+					func() {
+						richtext.Editor(notesDoc, richtext.EditorOptions{
+							Label:       "详情任务备注: " + t.Title,
+							Placeholder: "添加备注（输入 # 标题、**加粗**、- 列表实时渲染，自动保存）…",
+							FontSize:    13,
+							OnChange: func() {
+								md := notesDoc.Text().Markdown()
+								notesRawSig.Set(md)
+								saveNotesQuiet(md)
+							},
+						}).Style(
+							s.Width(s.Fill),
+							s.Height(112),
+							s.Background(s.Palette.Background),
+						)
+					},
+				)
+			})
+
+			// Direct Subtasks section (right below Notes for instant access & drag-to-promote!)
+			directSubs := graph.Children(t.ID)
+			subDone, subTotal := graph.SubtaskStats(t.ID)
+			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(6)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+					ui.Text("子任务").Style(sectionHeaderStyle)
+					if subTotal > 0 {
+						ui.Text(fmt.Sprintf("%d/%d", subDone, subTotal)).Style(mutedSmallStyle)
+					}
+				})
+				if len(directSubs) > 0 {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+						for _, sub := range directSubs {
+							a.renderMinimalSubtaskRow(c, graph, sub, true)
+						}
+					})
+				}
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.TextInput(newSubSig).
+						Placeholder("+ 添加子任务，按 Enter 创建…").
+						OnSubmit(addDrawerSubtask).
+						Label("详情添加子任务: "+t.Title).
+						Style(s.Grow(1), s.MinWidth(0))
+					ui.Button("添加").
+						Label("确认详情添加子任务: "+t.Title).
+						OnClick(addDrawerSubtask).
+						Style(s.Padding(4, 10), s.FontSize(12))
+				})
+				a.renderParentCompletePromptBar(c, t.ID, 0)
+			})
+
+			ui.Divider()
 
 			inspectorField("状态", func() {
 				ui.Select(statusSig, []string{"待办", "进行中", "已完成", "已取消"}).Label("详情任务状态").Style(s.Width(s.Fill))
