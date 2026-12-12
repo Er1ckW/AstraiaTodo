@@ -1,6 +1,7 @@
 # Go / Compiled binaries & coverage
 /bin/
 /dist/
+/build/
 /sync-server
 /astraia-sync-server
 /astraia-conformance
@@ -9,11 +10,17 @@
 *.test
 coverage.*
 
-# Rust & Cargo build artifacts
+# Mobile packaging artifacts (MyGo iOS / Android)
+*.ipa
+*.apk
+*.aab
+*.xcarchive
+
+# Rust & Cargo build artifacts (kept for archived tags / local PoC)
 target/
 **/*.rs.bk
 
-# NSH generated build/test/type caches (contains local runner keys & bundles)
+# NSH caches (kept for local PoC)
 .nsh/
 node_modules/
 
