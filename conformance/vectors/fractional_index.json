@@ -1,0 +1,18 @@
+{
+  "description": "Astraia Sync Protocol v1 - Base-62 Fractional Indexing order invariants",
+  "key_between_cases": [
+    {"prev": "", "next": "", "expected": "a0"},
+    {"prev": "a0", "next": "", "min_exclusive": "a0"},
+    {"prev": "", "next": "a0", "max_exclusive": "a0"},
+    {"prev": "a0", "next": "a1", "min_exclusive": "a0", "max_exclusive": "a1"},
+    {"prev": "a0", "next": "a0V", "min_exclusive": "a0", "max_exclusive": "a0V"},
+    {"prev": "a0V", "next": "a1", "min_exclusive": "a0V", "max_exclusive": "a1"},
+    {"prev": "Zzzzz", "next": "a0", "min_exclusive": "Zzzzz", "max_exclusive": "a0"},
+    {"prev": "a2", "next": "a1", "expect_error": true}
+  ],
+  "batch_cases": [
+    {"prev": "a0", "next": "a1", "count": 10},
+    {"prev": "", "next": "a0", "count": 5},
+    {"prev": "a5", "next": "", "count": 5}
+  ]
+}

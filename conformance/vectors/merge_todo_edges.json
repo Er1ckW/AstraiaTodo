@@ -1,0 +1,47 @@
+{
+  "description": "Todo domain edge cases: UUIDv5 recurring completion, 2-node & 3-node DAG cycle breaking, explicit tombstone resurrection, notes conflict copy",
+  "now": "2026-12-14T09:00:00.000Z",
+  "recurring_task": {
+    "series_id": "019b0e50-1000-7000-8000-000000000010",
+    "rrule": "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO",
+    "rrule_mode": "SCHEDULE",
+    "current_occurrence_key": "2026-12-14",
+    "expected_current_id": "cf9bdef8-f3fa-595d-99ed-4ad01daa3f85",
+    "expected_next_due_date": "2026-12-21",
+    "expected_next_id": "abc6f3f0-9301-59bb-bab8-63b0690cd5bc"
+  },
+  "dag_two_node_cycle": {
+    "changes": [
+      {"entity_type": "task", "entity_id": "tA", "field": "parent_id", "value": "tB", "hlc": "2026-12-14T08:00:00.000Z-0000-clientaa"},
+      {"entity_type": "task", "entity_id": "tB", "field": "parent_id", "value": "tA", "hlc": "2026-12-14T08:01:00.000Z-0000-clientbb"}
+    ],
+    "expected_broken_task_id": "tA",
+    "expected_surviving_parent": {"task_id": "tB", "parent_id": "tA"}
+  },
+  "dag_three_node_cycle": {
+    "changes": [
+      {"entity_type": "task", "entity_id": "n1", "field": "parent_id", "value": "n2", "hlc": "2026-12-14T08:02:00.000Z-0000-clientcc"},
+      {"entity_type": "task", "entity_id": "n2", "field": "parent_id", "value": "n3", "hlc": "2026-12-14T08:00:00.000Z-0000-clientaa"},
+      {"entity_type": "task", "entity_id": "n3", "field": "parent_id", "value": "n1", "hlc": "2026-12-14T08:01:00.000Z-0000-clientbb"}
+    ],
+    "expected_broken_task_id": "n2"
+  },
+  "tombstone_resurrection": {
+    "changes": [
+      {"entity_type": "task", "entity_id": "t_del", "field": "title", "value": "Temp", "hlc": "2026-12-14T07:00:00.000Z-0000-clientaa"},
+      {"entity_type": "task", "entity_id": "t_del", "field": "_deleted", "value": true, "hlc": "2026-12-14T07:01:00.000Z-0000-clientaa"},
+      {"entity_type": "task", "entity_id": "t_del", "field": "title", "value": "Temp edited offline", "hlc": "2026-12-14T07:02:00.000Z-0000-clientbb"}
+    ],
+    "expected_deleted_before_restore": true,
+    "restore_change": {"entity_type": "task", "entity_id": "t_del", "field": "_deleted", "value": false, "hlc": "2026-12-14T07:03:00.000Z-0000-clientbb"},
+    "expected_deleted_after_restore": false
+  },
+  "notes_conflict": {
+    "changes": [
+      {"entity_type": "task", "entity_id": "t_notes", "field": "notes", "value": "Offline note written on laptop with detailed checklist items.", "hlc": "2026-12-14T07:10:00.000Z-0000-clientaa"},
+      {"entity_type": "task", "entity_id": "t_notes", "field": "notes", "value": "Offline note written on phone with different meeting action items.", "hlc": "2026-12-14T07:11:00.000Z-0000-clientbb"}
+    ],
+    "expected_winning_notes": "Offline note written on phone with different meeting action items.",
+    "expected_losing_notes": "Offline note written on laptop with detailed checklist items."
+  }
+}

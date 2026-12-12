@@ -1,0 +1,12 @@
+{
+  "description": "Astraia Sync Protocol v1 - XChaCha20-Poly1305 encrypted envelope, AAD construction, and tamper rejection",
+  "dek_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "protocol_version": 1,
+  "batch_id": "019b0e4d-1122-7000-9abc-def012345678",
+  "client_id": "a9f3c210",
+  "key_id": "k_2026_01",
+  "client_sent_at": "2026-12-11T16:21:12Z",
+  "nonce_base64": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcY",
+  "expected_aad": "astraia-envelope-v1|1|019b0e4d-1122-7000-9abc-def012345678|a9f3c210|k_2026_01",
+  "plaintext_json": "{\"schema_version\":1,\"changes\":[{\"entity_type\":\"task\",\"entity_id\":\"019b0e4c-7d2a-7000-8000-000000000001\",\"field\":\"title\",\"value\":\"Buy milk\",\"hlc\":\"2026-12-11T16:20:00.123Z-0000-a9f3c210\"}]}"
+}

@@ -1,0 +1,16 @@
+{
+  "description": "Field-level LWW separation + lossless preservation of unknown ext.* fields and unknown entity_types across local mutations and snapshot export",
+  "now": "2026-12-12T10:00:00.000Z",
+  "incoming_changes": [
+    {"entity_type": "task", "entity_id": "t1", "field": "title", "value": "Sprint planning", "hlc": "2026-12-12T09:00:00.000Z-0000-clientaa"},
+    {"entity_type": "task", "entity_id": "t1", "field": "ext.app_kanban.column", "value": "doing", "hlc": "2026-12-12T09:00:01.000Z-0000-clientaa"},
+    {"entity_type": "task", "entity_id": "t1", "field": "ext.io_pomodoro.minutes", "value": 25, "hlc": "2026-12-12T09:00:02.000Z-0000-clientbb"},
+    {"entity_type": "future_habit", "entity_id": "h1", "field": "streak", "value": 12, "hlc": "2026-12-12T09:00:03.000Z-0000-clientcc"}
+  ],
+  "local_task_title_update": "Sprint planning (updated)",
+  "expected_preserved_fields": [
+    {"entity_type": "task", "entity_id": "t1", "field": "ext.app_kanban.column", "value": "doing", "hlc": "2026-12-12T09:00:01.000Z-0000-clientaa"},
+    {"entity_type": "task", "entity_id": "t1", "field": "ext.io_pomodoro.minutes", "value": 25, "hlc": "2026-12-12T09:00:02.000Z-0000-clientbb"},
+    {"entity_type": "future_habit", "entity_id": "h1", "field": "streak", "value": 12, "hlc": "2026-12-12T09:00:03.000Z-0000-clientcc"}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "astraia-nsh-native",
+      "version": "0.1.0",
+      "path": "ext/astraia-nsh-native",
+      "module": "astraia-nsh-native"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+[package]
+name = "astraia-conformance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+astraia-engine = { path = "../astraia-engine" }
+astraia-protocol = { path = "../astraia-protocol" }
+astraia-sync = { path = "../astraia-sync" }
+base64.workspace = true
+chrono.workspace = true
+hex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+ureq.workspace = true

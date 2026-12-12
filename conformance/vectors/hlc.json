@@ -1,0 +1,77 @@
+{
+  "description": "Astraia Sync Protocol v1 - HLC parsing, lexicographical ordering, monotonicity, backward clock, and drift validation",
+  "max_clock_drift_seconds": 300,
+  "parse_cases": [
+    {
+      "input": "2026-12-11T16:20:00.123Z-0001-a9f3c210",
+      "valid": true
+    },
+    {
+      "input": "2026-12-11T16:20:00.123Z-FFFF-node0001abcdef12",
+      "valid": true
+    },
+    {
+      "input": "2026-12-11T16:20:00Z-0000-a9f3c210",
+      "valid": false
+    },
+    {
+      "input": "2026-12-11T16:20:00.123Z-000f-a9f3c210",
+      "valid": false
+    },
+    {
+      "input": "2026-12-11T16:20:00.123Z-0000-short",
+      "valid": false
+    }
+  ],
+  "compare_cases": [
+    {
+      "a": "2026-12-11T16:20:00.123Z-0000-a9f3c210",
+      "b": "2026-12-11T16:20:00.123Z-0001-a9f3c210",
+      "expected": -1
+    },
+    {
+      "a": "2026-12-11T16:20:00.123Z-0001-a0000001",
+      "b": "2026-12-11T16:20:00.123Z-0001-b0000001",
+      "expected": -1
+    },
+    {
+      "a": "2026-12-11T16:20:01.000Z-0000-a0000001",
+      "b": "2026-12-11T16:20:00.999Z-FFFF-zzzzzzzz",
+      "expected": 1
+    }
+  ],
+  "clock_steps": [
+    {
+      "name": "initial_tick",
+      "op": "tick",
+      "now": "2026-12-11T16:20:00.100Z",
+      "expected": "2026-12-11T16:20:00.100Z-0000-a9f3c210"
+    },
+    {
+      "name": "same_ms_tick",
+      "op": "tick",
+      "now": "2026-12-11T16:20:00.100Z",
+      "expected": "2026-12-11T16:20:00.100Z-0001-a9f3c210"
+    },
+    {
+      "name": "backward_wall_clock_tick",
+      "op": "tick",
+      "now": "2026-12-11T16:19:50.000Z",
+      "expected": "2026-12-11T16:20:00.100Z-0002-a9f3c210"
+    },
+    {
+      "name": "receive_ahead_within_drift",
+      "op": "receive",
+      "now": "2026-12-11T16:20:00.100Z",
+      "remote": "2026-12-11T16:22:00.000Z-0005-b1234567",
+      "expected": "2026-12-11T16:22:00.000Z-0006-a9f3c210"
+    },
+    {
+      "name": "receive_ahead_exceeds_drift",
+      "op": "receive",
+      "now": "2026-12-11T16:20:00.100Z",
+      "remote": "2026-12-11T16:25:01.000Z-0000-b1234567",
+      "expect_error": "CLOCK_DRIFT"
+    }
+  ]
+}

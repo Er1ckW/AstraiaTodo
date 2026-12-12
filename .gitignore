@@ -1,0 +1,64 @@
+# Go / Compiled binaries & coverage
+/bin/
+/dist/
+/sync-server
+/astraia-sync-server
+/astraia-conformance
+*.exe
+*.out
+*.test
+coverage.*
+
+# Rust & Cargo build artifacts
+target/
+**/*.rs.bk
+
+# NSH generated build/test/type caches (contains local runner keys & bundles)
+.nsh/
+node_modules/
+
+# SQLite databases & WAL/SHM journals
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+
+# Sensitive local configuration, secrets, keys & certificates
+.env
+.env.*
+!.env.example
+config.json
+astraia-config.json
+*.local.json
+*keybundle*.json
+*recovery-key*
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+*.cer
+
+# Phase 0 exploratory PoC sandbox (kept locally, excluded from repo)
+/poc-nsh-rust/
+
+# Logs & temporary files
+*.log
+*.tmp
+*.swp
+*.swo
+*~
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.zed/

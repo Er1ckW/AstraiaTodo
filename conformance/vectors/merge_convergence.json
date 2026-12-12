@@ -1,0 +1,27 @@
+{
+  "description": "Commutativity (out-of-order application) and Idempotency (repeated application) convergence",
+  "now": "2026-12-12T10:00:00.000Z",
+  "changes": [
+    {"entity_type": "list", "entity_id": "l1", "field": "title", "value": "Work", "hlc": "2026-12-12T09:00:00.000Z-0000-clientaa"},
+    {"entity_type": "list", "entity_id": "l1", "field": "kind", "value": "task_list", "hlc": "2026-12-12T09:00:00.000Z-0001-clientaa"},
+    {"entity_type": "task", "entity_id": "t1", "field": "title", "value": "Old Title", "hlc": "2026-12-12T09:01:00.000Z-0000-clientaa"},
+    {"entity_type": "task", "entity_id": "t1", "field": "title", "value": "New Title", "hlc": "2026-12-12T09:02:00.000Z-0000-clientbb"},
+    {"entity_type": "task", "entity_id": "t1", "field": "due_date", "value": "2026-12-15", "hlc": "2026-12-12T09:01:30.000Z-0000-clientaa"},
+    {"entity_type": "task", "entity_id": "t1", "field": "priority", "value": 3, "hlc": "2026-12-12T09:03:00.000Z-0000-clientcc"},
+    {"entity_type": "tag", "entity_id": "tag1", "field": "name", "value": "urgent", "hlc": "2026-12-12T09:00:10.000Z-0000-clientaa"},
+    {"entity_type": "task_tag", "entity_id": "t1:tag1", "field": "task_id", "value": "t1", "hlc": "2026-12-12T09:00:11.000Z-0000-clientaa"},
+    {"entity_type": "task_tag", "entity_id": "t1:tag1", "field": "tag_id", "value": "tag1", "hlc": "2026-12-12T09:00:11.000Z-0001-clientaa"},
+    {"entity_type": "task_tag", "entity_id": "t1:tag1", "field": "_deleted", "value": false, "hlc": "2026-12-12T09:00:11.000Z-0002-clientaa"}
+  ],
+  "expected_snapshot_state": [
+    {"entity_type": "list", "entity_id": "l1", "field": "kind", "value": "task_list", "hlc": "2026-12-12T09:00:00.000Z-0001-clientaa"},
+    {"entity_type": "list", "entity_id": "l1", "field": "title", "value": "Work", "hlc": "2026-12-12T09:00:00.000Z-0000-clientaa"},
+    {"entity_type": "tag", "entity_id": "tag1", "field": "name", "value": "urgent", "hlc": "2026-12-12T09:00:10.000Z-0000-clientaa"},
+    {"entity_type": "task", "entity_id": "t1", "field": "due_date", "value": "2026-12-15", "hlc": "2026-12-12T09:01:30.000Z-0000-clientaa"},
+    {"entity_type": "task", "entity_id": "t1", "field": "priority", "value": 3, "hlc": "2026-12-12T09:03:00.000Z-0000-clientcc"},
+    {"entity_type": "task", "entity_id": "t1", "field": "title", "value": "New Title", "hlc": "2026-12-12T09:02:00.000Z-0000-clientbb"},
+    {"entity_type": "task_tag", "entity_id": "t1:tag1", "field": "_deleted", "value": false, "hlc": "2026-12-12T09:00:11.000Z-0002-clientaa"},
+    {"entity_type": "task_tag", "entity_id": "t1:tag1", "field": "tag_id", "value": "tag1", "hlc": "2026-12-12T09:00:11.000Z-0001-clientaa"},
+    {"entity_type": "task_tag", "entity_id": "t1:tag1", "field": "task_id", "value": "t1", "hlc": "2026-12-12T09:00:11.000Z-0000-clientaa"}
+  ]
+}

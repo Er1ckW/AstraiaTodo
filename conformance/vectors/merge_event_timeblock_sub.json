@@ -1,0 +1,23 @@
+{
+  "description": "Orthogonal Task, Event, Time-Block, and Calendar Subscription sync + ICS cache isolation",
+  "now": "2026-12-12T10:00:00.000Z",
+  "changes": [
+    {"entity_type": "list", "entity_id": "cal1", "field": "title", "value": "Motorsport", "hlc": "2026-12-12T08:00:00.000Z-0000-clientaa"},
+    {"entity_type": "list", "entity_id": "cal1", "field": "kind", "value": "calendar", "hlc": "2026-12-12T08:00:00.000Z-0001-clientaa"},
+    {"entity_type": "task", "entity_id": "task1", "field": "title", "value": "Prepare quarterly review", "hlc": "2026-12-12T08:01:00.000Z-0000-clientaa"},
+    {"entity_type": "task", "entity_id": "task1", "field": "due_date", "value": "2026-12-16", "hlc": "2026-12-12T08:01:00.000Z-0001-clientaa"},
+    {"entity_type": "time_block", "entity_id": "tb1", "field": "task_id", "value": "task1", "hlc": "2026-12-12T08:02:00.000Z-0000-clientaa"},
+    {"entity_type": "time_block", "entity_id": "tb1", "field": "start_at", "value": "2026-12-14T14:00:00Z", "hlc": "2026-12-12T08:02:00.000Z-0001-clientaa"},
+    {"entity_type": "time_block", "entity_id": "tb1", "field": "end_at", "value": "2026-12-14T16:00:00Z", "hlc": "2026-12-12T08:02:00.000Z-0002-clientaa"},
+    {"entity_type": "event", "entity_id": "ev1", "field": "calendar_id", "value": "cal1", "hlc": "2026-12-12T08:03:00.000Z-0000-clientaa"},
+    {"entity_type": "event", "entity_id": "ev1", "field": "title", "value": "F1 Season Finale", "hlc": "2026-12-12T08:03:00.000Z-0001-clientaa"},
+    {"entity_type": "event", "entity_id": "ev1", "field": "start_at", "value": "2026-12-14T18:00:00Z", "hlc": "2026-12-12T08:03:00.000Z-0002-clientaa"},
+    {"entity_type": "event", "entity_id": "ev1", "field": "end_at", "value": "2026-12-14T20:00:00Z", "hlc": "2026-12-12T08:03:00.000Z-0003-clientaa"},
+    {"entity_type": "calendar_subscription", "entity_id": "sub1", "field": "title", "value": "NBA Schedule", "hlc": "2026-12-12T08:04:00.000Z-0000-clientaa"},
+    {"entity_type": "calendar_subscription", "entity_id": "sub1", "field": "url", "value": "https://example.com/nba.ics", "hlc": "2026-12-12T08:04:00.000Z-0001-clientaa"},
+    {"entity_type": "calendar_subscription", "entity_id": "sub1", "field": "enabled", "value": true, "hlc": "2026-12-12T08:04:00.000Z-0002-clientaa"}
+  ],
+  "range_start": "2026-12-14T00:00:00Z",
+  "range_end": "2026-12-17T00:00:00Z",
+  "ics_sample": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:nba-lal-gsw\r\nDTSTART:20261215T030000Z\r\nDTEND:20261215T053000Z\r\nSUMMARY:Lakers vs Warriors\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+}
