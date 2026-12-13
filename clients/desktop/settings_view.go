@@ -400,8 +400,7 @@ func (a *App) settingsSubscriptionsTab(c *ui.Context) {
 								ui.Text(sub.URL).Style(mutedSmallStyle)
 							})
 							ui.Button("删除").OnClick(func() {
-								_ = a.eng.DeleteEntity(protocol.EntityCalendarSubscription, sub.ID)
-								a.RefreshAll()
+								a.DeleteEntityWithUndo(c, protocol.EntityCalendarSubscription, sub.ID, sub.Title)
 							})
 						})
 					})

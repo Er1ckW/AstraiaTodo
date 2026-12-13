@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -23,6 +24,8 @@ const (
 	TargetProject
 	TargetTask
 	TargetEvent
+	TargetSubscription
+	TargetSubEvent
 )
 
 // InspectorEntry is a single frame on the Inspector Drawer navigation stack.
@@ -50,16 +53,24 @@ type App struct {
 	navID         *ui.Signal[string]
 	prevNavID     string
 	settingsTab   *ui.Signal[int] // 0=Appearance, 1=Sync, 2=ICS, 3=Conflicts, 4=WorkdayProfiles
-	showInspector *ui.Signal[bool]
-	themeMode     *ui.Signal[int] // 0=system, 1=light, 2=dark
-	defaultCalMode *ui.Signal[int]
+	showInspector     *ui.Signal[bool]
+	inspectorFullPage *ui.Signal[bool]
+	showCalDock       *ui.Signal[bool]
+	themeMode         *ui.Signal[int] // 0=system, 1=light, 2=dark
+	defaultCalMode    *ui.Signal[int]
 
 	// Selection & Filtering
-	inspectorStack            *ui.Signal[[]InspectorEntry]
-	selectedListID            *ui.Signal[string]
-	selectedTaskID            *ui.Signal[string]
-	selectedEventID           *ui.Signal[string]
-	focusRootTaskID           *ui.Signal[string]
+	inspectorStack             *ui.Signal[[]InspectorEntry]
+	inspectorRevealedProps     map[string]map[string]bool
+	inspectorExpandedRichProps map[string]map[string]bool
+	inspectorPropsRev          *ui.Signal[int]
+	hiddenCalIDs               map[string]bool
+	hiddenCalRev               *ui.Signal[int]
+	selectedListID             *ui.Signal[string]
+	selectedTaskID             *ui.Signal[string]
+	selectedEventID            *ui.Signal[string]
+	selectedSubID              *ui.Signal[string]
+	focusRootTaskID            *ui.Signal[string]
 	matchedViewTaskIDs        *ui.Signal[map[string]bool]
 	parentCompletePrompts     *ui.Signal[map[string]bool]
 	pendingParentComplete   *ui.Signal[*engine.Task]
@@ -78,7 +89,9 @@ type App struct {
 	quickPriority     *ui.Signal[string]
 	quickAddFocusEl   *ui.Element
 
-	// Draft Event Dialog State (pre-filled when dragging timeline slots)
+	// Draft Event & List Dialog State
+	draftNewListKind *ui.Signal[string]
+	draftEventCalID  *ui.Signal[string]
 	draftEventDate   *ui.Signal[string]
 	draftEventStart  *ui.Signal[string]
 	draftEventEnd    *ui.Signal[string]
@@ -101,6 +114,9 @@ type App struct {
 	selectedTask            *ui.Signal[*engine.Task]
 	selectedTaskParent      *ui.Signal[*engine.Task]
 	selectedEvent           *ui.Signal[*engine.Event]
+	selectedSub             *ui.Signal[*engine.CalendarSubscription]
+	selectedSubEvent        *ui.Signal[*engine.CachedSubEvent]
+	soloSubEvents           *ui.Signal[[]engine.CachedSubEvent]
 	subtasks                *ui.Signal[[]engine.Task]
 	selectedTaskPrereqs     *ui.Signal[[]PrereqEntry]
 	selectedTaskDependents  *ui.Signal[[]PrereqEntry]
@@ -135,6 +151,7 @@ type App struct {
 	showNewListModal  *ui.Signal[bool]
 	showNewTagModal   *ui.Signal[bool]
 	showNewEventModal     *ui.Signal[bool]
+	showNewSubModal         *ui.Signal[bool]
 	showDeleteConfirm       *ui.Signal[bool]
 	showDeleteListConfirm   *ui.Signal[bool]
 	showParentCompleteModal *ui.Signal[bool]
@@ -201,12 +218,19 @@ func NewApp(eng *engine.Engine, configPath string, cfg ClientConfig, nowFn func(
 	focusDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	monday := startOfWeekMonday(focusDay)
 	calScroll := ui.NewScrollState()
-	calScroll.ScrollTo(0, 8*timelineHourHeight)
+	calScroll.ScrollTo(0, 7*timelineHourHeight+timelineHourHeight/2)
 	defCalMode := calViewModeFromString(cfg.DefaultCalView)
 
 	status := "本地离线"
 	if cfg.ServerURL != "" {
 		status = "待解锁/同步"
+	}
+
+	hiddenMap := make(map[string]bool, len(cfg.HiddenCalendarIDs))
+	for _, cid := range cfg.HiddenCalendarIDs {
+		if cid != "" {
+			hiddenMap[cid] = true
+		}
 	}
 
 	app := &App{
@@ -216,20 +240,28 @@ func NewApp(eng *engine.Engine, configPath string, cfg ClientConfig, nowFn func(
 		httpClient: &http.Client{Timeout: 20 * time.Second},
 		nowFn:      nowFn,
 
-		sidebarWidth:   ui.NewSignal[float32](230),
-		calDockWidth:   ui.NewSignal[float32](220),
-		inspectorW:     ui.NewSignal[float32](340),
-		navID:          ui.NewSignal("today"),
-		prevNavID:      "today",
-		settingsTab:    ui.NewSignal(0),
-		showInspector:  ui.NewSignal(cfg.ShowInspectorDefault()),
-		themeMode:      ui.NewSignal(themeModeFromString(cfg.Theme)),
-		defaultCalMode: ui.NewSignal(defCalMode),
+		sidebarWidth:      ui.NewSignal[float32](230),
+		calDockWidth:      ui.NewSignal[float32](196),
+		inspectorW:        ui.NewSignal[float32](380),
+		navID:             ui.NewSignal("today"),
+		prevNavID:         "today",
+		settingsTab:       ui.NewSignal(0),
+		showInspector:     ui.NewSignal(cfg.ShowInspectorDefault()),
+		inspectorFullPage: ui.NewSignal(false),
+		showCalDock:       ui.NewSignal(true),
+		themeMode:         ui.NewSignal(themeModeFromString(cfg.Theme)),
+		defaultCalMode:    ui.NewSignal(defCalMode),
 
-		inspectorStack:        ui.NewSignalFunc[[]InspectorEntry](nil, nil),
-		selectedListID:        ui.NewSignal(""),
+		inspectorStack:             ui.NewSignalFunc[[]InspectorEntry](nil, nil),
+		inspectorRevealedProps:     make(map[string]map[string]bool),
+		inspectorExpandedRichProps: make(map[string]map[string]bool),
+		inspectorPropsRev:          ui.NewSignal(0),
+		hiddenCalIDs:               hiddenMap,
+		hiddenCalRev:               ui.NewSignal(0),
+		selectedListID:             ui.NewSignal(""),
 		selectedTaskID:        ui.NewSignal(""),
 		selectedEventID:       ui.NewSignal(""),
+		selectedSubID:         ui.NewSignal(""),
 		focusRootTaskID:       ui.NewSignal(""),
 		matchedViewTaskIDs:    ui.NewSignalFunc[map[string]bool](nil, nil),
 		parentCompletePrompts: ui.NewSignalFunc[map[string]bool](nil, nil),
@@ -245,6 +277,8 @@ func NewApp(eng *engine.Engine, configPath string, cfg ClientConfig, nowFn func(
 		quickTitle:        ui.NewSignal(""),
 		quickDueDate:      ui.NewSignal(""),
 		quickPriority:     ui.NewSignal("无"),
+		draftNewListKind:  ui.NewSignal("task_list"),
+		draftEventCalID:   ui.NewSignal(""),
 		draftEventDate:    ui.NewSignal(focusDay.Format("2006-01-02")),
 		draftEventStart:   ui.NewSignal("18:00"),
 		draftEventEnd:     ui.NewSignal("20:00"),
@@ -265,6 +299,9 @@ func NewApp(eng *engine.Engine, configPath string, cfg ClientConfig, nowFn func(
 		selectedTask:            ui.NewSignalFunc[*engine.Task](nil, nil),
 		selectedTaskParent:      ui.NewSignalFunc[*engine.Task](nil, nil),
 		selectedEvent:           ui.NewSignalFunc[*engine.Event](nil, nil),
+		selectedSub:             ui.NewSignalFunc[*engine.CalendarSubscription](nil, nil),
+		selectedSubEvent:        ui.NewSignalFunc[*engine.CachedSubEvent](nil, nil),
+		soloSubEvents:           ui.NewSignalFunc[[]engine.CachedSubEvent](nil, nil),
 		subtasks:                ui.NewSignalFunc[[]engine.Task](nil, nil),
 		selectedTaskPrereqs:     ui.NewSignalFunc[[]PrereqEntry](nil, nil),
 		selectedTaskDependents:  ui.NewSignalFunc[[]PrereqEntry](nil, nil),
@@ -305,6 +342,7 @@ func NewApp(eng *engine.Engine, configPath string, cfg ClientConfig, nowFn func(
 		}(),
 		showNewTagModal:       ui.NewSignal(false),
 		showNewEventModal:     ui.NewSignal(false),
+		showNewSubModal:         ui.NewSignal(false),
 		showDeleteConfirm:       ui.NewSignal(false),
 		showDeleteListConfirm:   ui.NewSignal(false),
 		showParentCompleteModal: ui.NewSignal(false),
@@ -338,6 +376,89 @@ func (a *App) setCalendarFocusDate(d time.Time) {
 	a.RefreshAll()
 }
 
+func isCalendarNav(nav string) bool {
+	return nav == "calendar" || strings.HasPrefix(nav, "cal:") || strings.HasPrefix(nav, "sub:")
+}
+
+func isReadOnlySubNav(nav string) bool {
+	return strings.HasPrefix(nav, "sub:")
+}
+
+func (a *App) subByID(id string) (engine.CalendarSubscription, bool) {
+	if id == "" {
+		return engine.CalendarSubscription{}, false
+	}
+	for _, sub := range a.subscriptions.Peek() {
+		if sub.ID == id {
+			return sub, true
+		}
+	}
+	return engine.CalendarSubscription{}, false
+}
+
+func subEventKey(sev engine.CachedSubEvent) string {
+	return sev.SubscriptionID + "|" + sev.UID + "|" + sev.RecurrenceID + "|" + sev.StartAt
+}
+
+// IsCalendarHidden reports whether a self-created calendar is toggled off in the unified calendar overlay.
+func (a *App) IsCalendarHidden(calID string) bool {
+	if calID == "" || a.hiddenCalIDs == nil {
+		return false
+	}
+	return a.hiddenCalIDs[calID]
+}
+
+// ToggleCalendarVisibility toggles a self-created calendar's visibility in the unified calendar view.
+func (a *App) ToggleCalendarVisibility(calID string) {
+	if calID == "" {
+		return
+	}
+	if a.hiddenCalIDs == nil {
+		a.hiddenCalIDs = make(map[string]bool)
+	}
+	if a.hiddenCalIDs[calID] {
+		delete(a.hiddenCalIDs, calID)
+	} else {
+		a.hiddenCalIDs[calID] = true
+	}
+	var ids []string
+	for id, hidden := range a.hiddenCalIDs {
+		if hidden {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	a.cfg.HiddenCalendarIDs = ids
+	_ = SaveConfig(a.configPath, a.cfg)
+	a.hiddenCalRev.Update(func(v int) int { return v + 1 })
+}
+
+// SetSubscriptionEnabled toggles whether an external ICS subscription overlays in the unified calendar view.
+func (a *App) SetSubscriptionEnabled(c *ui.Context, subID string, enabled bool) {
+	if subID == "" {
+		return
+	}
+	if err := a.eng.UpdateEntityFields(protocol.EntityCalendarSubscription, subID, map[string]any{"enabled": enabled}); err != nil {
+		if c != nil {
+			c.Toast("切换订阅显示失败: " + err.Error())
+		}
+		return
+	}
+	a.RefreshAll()
+}
+
+func (a *App) listByID(id string) (engine.List, bool) {
+	if id == "" {
+		return engine.List{}, false
+	}
+	for _, l := range a.lists.Peek() {
+		if l.ID == id {
+			return l, true
+		}
+	}
+	return engine.List{}, false
+}
+
 // openNewEventModal pre-fills the Event dialog fields and opens it.
 func (a *App) openNewEventModal(date, startHHMM, endHHMM string, allDay bool) {
 	if date == "" {
@@ -349,6 +470,11 @@ func (a *App) openNewEventModal(date, startHHMM, endHHMM string, allDay bool) {
 	if endHHMM == "" {
 		endHHMM = "20:00"
 	}
+	calID := ""
+	if nav := a.navID.Peek(); strings.HasPrefix(nav, "cal:") {
+		calID = strings.TrimPrefix(nav, "cal:")
+	}
+	a.draftEventCalID.Set(calID)
 	a.draftEventDate.Set(date)
 	a.draftEventStart.Set(startHHMM)
 	a.draftEventEnd.Set(endHHMM)
@@ -358,6 +484,7 @@ func (a *App) openNewEventModal(date, startHHMM, endHHMM string, allDay bool) {
 
 // OpenSettings switches the main workspace to the dedicated Settings view on tab.
 func (a *App) OpenSettings(tab int) {
+	a.inspectorFullPage.Set(false)
 	if cur := a.navID.Peek(); cur != "" && cur != "settings" {
 		a.prevNavID = cur
 	}
@@ -408,6 +535,91 @@ func (a *App) ToggleInspector() {
 	a.setShowInspector(!a.showInspector.Peek())
 }
 
+// ToggleInspectorFullPage toggles the Notion-style Full Page view for the Inspector.
+func (a *App) ToggleInspectorFullPage() {
+	next := !a.inspectorFullPage.Peek()
+	if next && !a.showInspector.Peek() {
+		a.setShowInspector(true)
+	}
+	a.inspectorFullPage.Set(next)
+}
+
+func (a *App) bumpInspectorPropsRev() {
+	a.inspectorPropsRev.Set(a.inspectorPropsRev.Peek() + 1)
+}
+
+// RevealInspectorProperty temporarily reveals a built-in property row on entityKey even if unset.
+func (a *App) RevealInspectorProperty(entityKey, propKey string) {
+	if entityKey == "" || propKey == "" {
+		return
+	}
+	if a.inspectorRevealedProps == nil {
+		a.inspectorRevealedProps = make(map[string]map[string]bool)
+	}
+	set := a.inspectorRevealedProps[entityKey]
+	if set == nil {
+		set = make(map[string]bool)
+		a.inspectorRevealedProps[entityKey] = set
+	}
+	if !set[propKey] {
+		set[propKey] = true
+		a.bumpInspectorPropsRev()
+	}
+}
+
+// HideInspectorProperty clears the temporary reveal flag for a built-in property row on entityKey.
+func (a *App) HideInspectorProperty(entityKey, propKey string) {
+	if a.inspectorRevealedProps == nil {
+		return
+	}
+	if set := a.inspectorRevealedProps[entityKey]; set != nil && set[propKey] {
+		delete(set, propKey)
+		a.bumpInspectorPropsRev()
+	}
+}
+
+// IsInspectorPropertyRevealed reports whether propKey was explicitly revealed on entityKey.
+func (a *App) IsInspectorPropertyRevealed(entityKey, propKey string) bool {
+	if a.inspectorRevealedProps == nil {
+		return false
+	}
+	return a.inspectorRevealedProps[entityKey][propKey]
+}
+
+// SetInspectorRichExpanded persists whether an inline rich property editor (deps/recurrence/timeblocks) is expanded.
+func (a *App) SetInspectorRichExpanded(entityKey, propKey string, open bool) {
+	if entityKey == "" || propKey == "" {
+		return
+	}
+	if a.inspectorExpandedRichProps == nil {
+		a.inspectorExpandedRichProps = make(map[string]map[string]bool)
+	}
+	set := a.inspectorExpandedRichProps[entityKey]
+	if open {
+		if set == nil {
+			set = make(map[string]bool)
+			a.inspectorExpandedRichProps[entityKey] = set
+		}
+		if !set[propKey] {
+			set[propKey] = true
+			a.bumpInspectorPropsRev()
+		}
+		return
+	}
+	if set != nil && set[propKey] {
+		delete(set, propKey)
+		a.bumpInspectorPropsRev()
+	}
+}
+
+// IsInspectorRichExpanded reports whether an inline rich property editor is currently expanded.
+func (a *App) IsInspectorRichExpanded(entityKey, propKey string) bool {
+	if a.inspectorExpandedRichProps == nil {
+		return false
+	}
+	return a.inspectorExpandedRichProps[entityKey][propKey]
+}
+
 // SetCalendarViewMode switches between Month/Week/Day calendar views and refreshes the viewport range.
 func (a *App) SetCalendarViewMode(mode int) {
 	a.calViewMode.Set(mode)
@@ -423,7 +635,7 @@ func (a *App) inspectorReveal(c *ui.Context) {
 	}
 }
 
-// syncInspectorTop mirrors the top frame of inspectorStack into selectedListID/selectedTaskID/selectedEventID.
+// syncInspectorTop mirrors the top frame of inspectorStack into the active selection signals.
 func (a *App) syncInspectorTop() {
 	stack := a.inspectorStack.Peek()
 	if len(stack) == 0 {
@@ -431,6 +643,8 @@ func (a *App) syncInspectorTop() {
 		a.selectedListID.Set("")
 		a.selectedTaskID.Set("")
 		a.selectedEventID.Set("")
+		a.selectedSubID.Set("")
+		a.selectedSubEvent.Set(nil)
 	} else {
 		top := stack[len(stack)-1]
 		switch top.Kind {
@@ -439,21 +653,42 @@ func (a *App) syncInspectorTop() {
 			a.selectedListID.Set(top.ID)
 			a.selectedTaskID.Set("")
 			a.selectedEventID.Set("")
+			a.selectedSubID.Set("")
+			a.selectedSubEvent.Set(nil)
 		case TargetTask:
 			a.lastSyncedInspectorTask = top.ID
 			a.selectedListID.Set("")
 			a.selectedTaskID.Set(top.ID)
 			a.selectedEventID.Set("")
+			a.selectedSubID.Set("")
+			a.selectedSubEvent.Set(nil)
 		case TargetEvent:
 			a.lastSyncedInspectorTask = ""
 			a.selectedListID.Set("")
 			a.selectedTaskID.Set("")
 			a.selectedEventID.Set(top.ID)
+			a.selectedSubID.Set("")
+			a.selectedSubEvent.Set(nil)
+		case TargetSubscription:
+			a.lastSyncedInspectorTask = ""
+			a.selectedListID.Set("")
+			a.selectedTaskID.Set("")
+			a.selectedEventID.Set("")
+			a.selectedSubID.Set(top.ID)
+			a.selectedSubEvent.Set(nil)
+		case TargetSubEvent:
+			a.lastSyncedInspectorTask = ""
+			a.selectedListID.Set("")
+			a.selectedTaskID.Set("")
+			a.selectedEventID.Set("")
+			a.selectedSubID.Set("")
 		default:
 			a.lastSyncedInspectorTask = ""
 			a.selectedListID.Set("")
 			a.selectedTaskID.Set("")
 			a.selectedEventID.Set("")
+			a.selectedSubID.Set("")
+			a.selectedSubEvent.Set(nil)
 		}
 	}
 	a.RefreshSelection()
@@ -574,8 +809,35 @@ func (a *App) OpenEventInspector(c *ui.Context, eventID string) {
 	a.inspectorReveal(c)
 }
 
+// OpenSubscriptionInspector opens the unified Inspector Drawer on a read-only external ICS subscription.
+func (a *App) OpenSubscriptionInspector(c *ui.Context, subID string) {
+	if subID == "" {
+		a.CloseInspectorDrawer(c)
+		return
+	}
+	a.inspectorStack.Set([]InspectorEntry{{Kind: TargetSubscription, ID: subID}})
+	a.syncInspectorTop()
+	a.inspectorReveal(c)
+}
+
+// OpenSubEventInspector opens the unified Inspector Drawer on a read-only subscribed event with its parent subscription breadcrumb.
+func (a *App) OpenSubEventInspector(c *ui.Context, sev engine.CachedSubEvent) {
+	cp := sev
+	a.selectedSubEvent.Set(&cp)
+	a.inspectorStack.Set([]InspectorEntry{
+		{Kind: TargetSubscription, ID: sev.SubscriptionID},
+		{Kind: TargetSubEvent, ID: subEventKey(sev)},
+	})
+	a.syncInspectorTop()
+	a.inspectorReveal(c)
+}
+
 // CloseInspectorDrawer clears the active inspector selection/stack and collapses the drawer.
 func (a *App) CloseInspectorDrawer(c *ui.Context) {
+	a.inspectorFullPage.Set(false)
+	a.inspectorRevealedProps = make(map[string]map[string]bool)
+	a.inspectorExpandedRichProps = make(map[string]map[string]bool)
+	a.bumpInspectorPropsRev()
 	a.inspectorStack.Set(nil)
 	a.syncInspectorTop()
 	a.mobileInspectorOpen.Set(false)
@@ -619,16 +881,16 @@ func (a *App) NavigateMobileTab(c *ui.Context, idx int) {
 
 func (a *App) syncMobileTabFromNav(nav string) {
 	target := -1
-	switch nav {
-	case "today":
+	switch {
+	case nav == "today":
 		target = 0
-	case "inbox":
+	case nav == "inbox":
 		target = 1
-	case "calendar":
+	case isCalendarNav(nav):
 		target = 2
-	case "all":
+	case nav == "all":
 		target = 3
-	case "settings":
+	case nav == "settings":
 		target = 4
 	}
 	if a.mobileTab.Peek() != target {
@@ -764,10 +1026,17 @@ func (a *App) RefreshAll() {
 	}
 	a.calendarData.Set(calRange)
 
-	a.RefreshSelection()
+	if strings.HasPrefix(nav, "sub:") {
+		solo, _ := a.eng.GetSubscriptionEventsInRange(strings.TrimPrefix(nav, "sub:"), calStart, calEnd)
+		a.soloSubEvents.Set(solo)
+	} else {
+		a.soloSubEvents.Set(nil)
+	}
 
 	subs, _ := a.eng.ListCalendarSubscriptions()
 	a.subscriptions.Set(subs)
+
+	a.RefreshSelection()
 
 	profiles, _ := a.eng.ListWorkdayProfiles()
 	a.workdayProfiles.Set(profiles)
@@ -850,6 +1119,23 @@ func (a *App) RefreshSelection() {
 		}
 	} else {
 		a.selectedEvent.Set(nil)
+	}
+
+	selSubID := a.selectedSubID.Peek()
+	if selSubID != "" {
+		if sub, err := a.eng.GetCalendarSubscription(selSubID); err == nil && !sub.Deleted {
+			a.selectedSub.Set(&sub)
+		} else {
+			a.selectedSub.Set(nil)
+		}
+	} else {
+		a.selectedSub.Set(nil)
+	}
+
+	if sev := a.selectedSubEvent.Peek(); sev != nil {
+		if sub, err := a.eng.GetCalendarSubscription(sev.SubscriptionID); err != nil || sub.Deleted {
+			a.selectedSubEvent.Set(nil)
+		}
 	}
 }
 
@@ -1151,7 +1437,7 @@ func (a *App) FocusTask(taskID string) {
 
 	nav := a.navID.Peek()
 	visibleInCurrent := false
-	if nav != "calendar" && nav != "settings" {
+	if !isCalendarNav(nav) && nav != "settings" {
 		for _, vt := range a.tasks.Peek() {
 			if vt.ID == taskID || vt.ID == rootID {
 				visibleInCurrent = true
@@ -1629,6 +1915,8 @@ func (a *App) DeleteEntityWithUndo(c *ui.Context, entityType, entityID, toastLab
 			targetKind = TargetTask
 		case protocol.EntityEvent:
 			targetKind = TargetEvent
+		case protocol.EntityCalendarSubscription:
+			targetKind = TargetSubscription
 		}
 		if targetKind != TargetNone {
 			cutIdx := -1
@@ -1662,8 +1950,24 @@ func (a *App) DeleteEntityWithUndo(c *ui.Context, entityType, entityID, toastLab
 		a.selectedListID.Set("")
 		a.mobileInspectorOpen.Set(false)
 	}
+	if entityType == protocol.EntityCalendarSubscription {
+		if a.selectedSubID.Peek() == entityID {
+			a.selectedSubID.Set("")
+			a.mobileInspectorOpen.Set(false)
+		}
+		if sev := a.selectedSubEvent.Peek(); sev != nil && sev.SubscriptionID == entityID {
+			a.selectedSubEvent.Set(nil)
+			a.mobileInspectorOpen.Set(false)
+		}
+	}
 	if entityType == protocol.EntityList && a.navID.Peek() == "list:"+entityID {
 		a.navID.Set("today")
+	}
+	if entityType == protocol.EntityList && a.navID.Peek() == "cal:"+entityID {
+		a.navID.Set("calendar")
+	}
+	if entityType == protocol.EntityCalendarSubscription && a.navID.Peek() == "sub:"+entityID {
+		a.navID.Set("calendar")
 	}
 	if entityType == protocol.EntityTag && a.navID.Peek() == "tag:"+entityID {
 		a.navID.Set("today")
@@ -1912,6 +2216,8 @@ func (a *App) CreateFromQuickEntry(c *ui.Context, rawTitle string, explicitPrio 
 	a.suppressAutoOpenTaskID = taskID
 	a.selectedListID.Set("")
 	a.selectedEventID.Set("")
+	a.selectedSubID.Set("")
+	a.selectedSubEvent.Set(nil)
 	a.selectedTaskID.Set(taskID)
 	a.RefreshAll()
 	if a.showInspector.Peek() {

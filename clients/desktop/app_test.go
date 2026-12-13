@@ -1359,8 +1359,8 @@ func TestDesktopInlineExpandSubtasksNotesDependenciesAndNarrowInspector(t *testi
 	if app.selectedTaskID.Peek() != subOpen.ID {
 		t.Fatalf("expected selectedTaskID=%s after 前往前置, got %s", subOpen.ID, app.selectedTaskID.Peek())
 	}
-	if !tt.HasText("子任务属性") || !tt.HasText("详情面包屑导航") || !tt.HasText("面包屑跳转: 吃晚饭") {
-		t.Fatalf("expected right inspector showing first-class subtask properties & clickable breadcrumb, texts=%q", tt.Texts())
+	if !tt.HasText("子任务") || !tt.HasText("详情面包屑导航") || !tt.HasText("面包屑跳转: 吃晚饭") {
+		t.Fatalf("expected right inspector showing Notion subtask page & clickable breadcrumb, texts=%q", tt.Texts())
 	}
 
 	// 5. Complete 张嘴 -> unlocks 吃饭 -> check parent 吃晚饭 (triggers Rule 3 confirm dialog) -> choose cascade!
@@ -1389,9 +1389,9 @@ func TestDesktopInlineExpandSubtasksNotesDependenciesAndNarrowInspector(t *testi
 	}
 
 	// 6. Narrow inspector layout verification (900x760 window with inspectorW = 260):
-	//    Every property control inside the right inspector must fit strictly inside the inspector panel width.
+	//    Verify minimal Notion Page state first, then reveal all built-in properties & assert none overflow 260px.
 	app.navID.Set("all")
-	app.selectedTaskID.Set(planParent.ID)
+	app.OpenTaskInspector(nil, planParent.ID)
 	app.inspectorW.Set(260)
 	app.RefreshAll()
 
@@ -1403,13 +1403,45 @@ func TestDesktopInlineExpandSubtasksNotesDependenciesAndNarrowInspector(t *testi
 	if !okP || panelRect.W < 240 {
 		t.Fatalf("expected inspector panel rect, got ok=%v rect=%+v", okP, panelRect)
 	}
+	// Minimal Notion Page state: unconfigured properties stay hidden behind "+ 添加属性"
+	if _, ok := narrowTT.Find("详情优先级"); ok {
+		t.Fatalf("expected unset priority property hidden in minimal Notion Page state")
+	}
+	if _, ok := narrowTT.Find("应用重复规则"); ok {
+		t.Fatalf("expected unset recurrence editor hidden in minimal Notion Page state")
+	}
+	for _, label := range []string{
+		"详情任务标题",
+		"添加属性",
+		"详情添加子任务: 年度计划",
+		"详情任务备注: 年度计划",
+	} {
+		r, ok := narrowTT.Find(label)
+		if !ok {
+			t.Fatalf("expected minimal Notion Page control %q visible at 260px, texts=%q", label, narrowTT.Texts())
+		}
+		if r.X < panelRect.X-1 || r.X+r.W > panelRect.X+panelRect.W+1 {
+			t.Fatalf("minimal Notion Page control %q overflows panel horizontally at 260px: ctrl=%+v panel=%+v", label, r, panelRect)
+		}
+	}
+
+	// Reveal all built-in properties and expand rich editors, then assert all fit cleanly at 260px
+	planKey := "task:" + planParent.ID
+	for _, k := range []string{"status", "priority", "list", "due", "dependencies", "recurrence", "timeblocks"} {
+		app.RevealInspectorProperty(planKey, k)
+	}
+	for _, k := range []string{"dependencies", "recurrence", "timeblocks"} {
+		app.SetInspectorRichExpanded(planKey, k, true)
+	}
+	narrowTT.Frame()
+
 	for _, label := range []string{
 		"详情任务标题",
 		"详情任务状态",
 		"详情优先级",
 		"详情所属清单",
 		"详情截止日期",
-		"日历",
+		"打开截止日期日历",
 		"详情截止时刻",
 		"详情按顺序执行",
 		"重复频率",
@@ -1580,6 +1612,14 @@ func TestDesktopIMEInExpandedTaskLiveMarkdownAndRecurringSubtask(t *testing.T) {
 	if app.selectedTaskID.Peek() != sub.ID {
 		t.Fatalf("expected subtask selected in inspector, got %s", app.selectedTaskID.Peek())
 	}
+	if err := tt.Click("添加属性"); err != nil {
+		t.Fatalf("open add property popover: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("添加内置属性: 周期重复"); err != nil {
+		t.Fatalf("reveal recurrence property: %v", err)
+	}
+	tt.Frame()
 	if !tt.HasText("未来触发预览（最多 5 次）") || !tt.HasText("子任务开启重复后将保留在原父任务下") {
 		t.Fatalf("expected live recurrence preview & subtask hint in inspector, texts=%q", tt.Texts())
 	}

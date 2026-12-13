@@ -29,7 +29,9 @@ func (a *App) renderCommandPalette() {
 
 			{ID: "act:new_task", Title: "新建待办任务", Detail: "聚焦快速输入框", Keywords: "new task todo xinjian", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyN}},
 			{ID: "act:new_event", Title: "新建日程 (Event)", Detail: "日历时间流事件", Keywords: "new event richeng"},
-			{ID: "act:new_list", Title: "新建清单 / 日历", Detail: "工作区容器", Keywords: "new list project qingdan"},
+			{ID: "act:new_list", Title: "新建清单", Detail: "管理待办与子任务", Keywords: "new list project qingdan"},
+			{ID: "act:new_calendar", Title: "新建日历", Detail: "管理个人日程事件", Keywords: "new calendar rili"},
+			{ID: "act:new_subscription", Title: "订阅外部日历 (ICS)", Detail: "只读赛程与节假日订阅", Keywords: "new subscription ics dingyue"},
 			{ID: "act:new_tag", Title: "新建标签", Detail: "标签分类", Keywords: "new tag biaoqian"},
 			{ID: "act:toggle_inspector", Title: "显示 / 隐藏右侧详情栏", Detail: "切换三栏右侧面板", Keywords: "inspector panel hide show xiangqing", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyBackslash}},
 			{ID: "act:sync", Title: "立即同步", Detail: a.syncStatus.Get(), Keywords: "sync tongbu", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyR}, Disabled: !a.vaultUnlocked.Get()},
@@ -41,11 +43,27 @@ func (a *App) renderCommandPalette() {
 		}
 
 		for _, l := range a.lists.Get() {
+			itemID := "list:" + l.ID
+			itemTitle := "清单：" + l.Title
+			detail := "清单"
+			if l.Kind == "calendar" {
+				itemID = "cal:" + l.ID
+				itemTitle = "日历：" + l.Title
+				detail = "日历"
+			}
 			out = append(out, command.Item{
-				ID:       "list:" + l.ID,
-				Title:    "清单：" + l.Title,
-				Detail:   listKindLabel(l.Kind),
-				Keywords: "list " + l.Title,
+				ID:       itemID,
+				Title:    itemTitle,
+				Detail:   detail,
+				Keywords: "list calendar " + l.Title,
+			})
+		}
+		for _, sub := range a.subscriptions.Get() {
+			out = append(out, command.Item{
+				ID:       "sub:" + sub.ID,
+				Title:    "订阅日历：" + sub.Title,
+				Detail:   "只读订阅",
+				Keywords: "subscription sub calendar ics " + sub.Title,
 			})
 		}
 		for _, tg := range a.tags.Get() {
@@ -96,6 +114,12 @@ func (a *App) runPaletteCommand(c *ui.Context, id string) {
 	case strings.HasPrefix(id, "list:"):
 		a.navID.Set(id)
 		a.RefreshAll()
+	case strings.HasPrefix(id, "cal:"):
+		a.navID.Set(id)
+		a.RefreshAll()
+	case strings.HasPrefix(id, "sub:"):
+		a.navID.Set(id)
+		a.RefreshAll()
 	case strings.HasPrefix(id, "tag:"):
 		a.navID.Set(id)
 		a.RefreshAll()
@@ -105,7 +129,7 @@ func (a *App) runPaletteCommand(c *ui.Context, id string) {
 		a.RefreshAll()
 		a.SelectTaskAndReveal(c, taskID)
 	case id == "act:new_task":
-		if a.navID.Peek() == "calendar" || a.navID.Peek() == "completed" {
+		if isCalendarNav(a.navID.Peek()) || a.navID.Peek() == "completed" {
 			a.navID.Set("today")
 			a.RefreshAll()
 		}
@@ -116,7 +140,13 @@ func (a *App) runPaletteCommand(c *ui.Context, id string) {
 	case id == "act:new_event":
 		a.openNewEventModal(a.calFocusDate.Peek().Format("2006-01-02"), "18:00", "20:00", false)
 	case id == "act:new_list":
+		a.draftNewListKind.Set("task_list")
 		a.showNewListModal.Set(true)
+	case id == "act:new_calendar":
+		a.draftNewListKind.Set("calendar")
+		a.showNewListModal.Set(true)
+	case id == "act:new_subscription":
+		a.showNewSubModal.Set(true)
 	case id == "act:new_tag":
 		a.showNewTagModal.Set(true)
 	case id == "act:toggle_inspector":

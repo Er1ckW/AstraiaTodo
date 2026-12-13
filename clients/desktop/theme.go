@@ -1,17 +1,23 @@
 package main
 
 import (
+	"fmt"
+	"strings"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// Things 3 signature jewel-tone accent palette.
+// Things 3 & Notion Calendar signature jewel-tone accent palette.
 var (
-	thingsBlue  = s.Hex("#2E7CF6")
-	thingsGold  = s.Hex("#F5B700")
-	thingsCoral = s.Hex("#EE4B6A")
-	thingsTeal  = s.Hex("#1AA6B7")
-	thingsGreen = s.Hex("#2BB673")
+	thingsBlue      = s.Hex("#2E7CF6")
+	thingsGold      = s.Hex("#F5B700")
+	thingsCoral     = s.Hex("#EE4B6A")
+	thingsTeal      = s.Hex("#1AA6B7")
+	thingsGreen     = s.Hex("#2BB673")
+	notionCalRed    = s.Hex("#EB5757")
+	notionCalBlue   = s.Hex("#2F80ED")
+	notionCalPurple = s.LightDark(s.Hex("#7C5CFA"), s.Hex("#9D86FF"))
 
 	thingsRowSelectedBg = s.LightDark(s.Hex("#EAF2FF"), s.Hex("#20324D"))
 	thingsPillBg        = s.LightDark(s.Hex("#EEF3FB"), s.Hex("#232C3B"))
@@ -20,26 +26,26 @@ var (
 	thingsBlockedPillBg = s.LightDark(s.Hex("#FFF1F2"), s.Hex("#3A1E22"))
 	thingsExpandCardBg  = s.LightDark(s.Hex("#FAFBFC"), s.Hex("#1E232B"))
 
-	// Timeline surface & grid palette.
-	thingsTodayColBg        = s.LightDark(s.RGBA(46, 124, 246, 0.03), s.RGBA(76, 150, 255, 0.05))
-	thingsEventCardBg       = s.LightDark(s.Hex("#FFF2F5"), s.Hex("#361E26"))
-	thingsTimeBlockCardBg   = s.LightDark(s.Hex("#ECF9F2"), s.Hex("#1A3327"))
-	thingsSubEventCardBg    = s.LightDark(s.Hex("#EEF3F8"), s.Hex("#202833"))
-	thingsSubAccent         = s.LightDark(s.Hex("#5B7FA6"), s.Hex("#7EA3CC"))
-	thingsCoralMuted        = s.LightDark(s.Hex("#C79EA7"), s.Hex("#78555F"))
-	thingsGreenMuted        = s.LightDark(s.Hex("#93B8A1"), s.Hex("#4B6E59"))
+	// Notion Calendar-inspired timeline surface & grid palette.
+	thingsTodayColBg        = s.LightDark(s.RGBA(235, 87, 87, 0.018), s.RGBA(235, 87, 87, 0.03))
+	thingsEventCardBg       = s.LightDark(s.Hex("#EBF3FE"), s.Hex("#1E2E45"))
+	thingsTimeBlockCardBg   = s.LightDark(s.Hex("#E8F7EE"), s.Hex("#183124"))
+	thingsSubEventCardBg    = s.LightDark(s.Hex("#F3F0FF"), s.Hex("#27213B"))
+	thingsSubAccent         = notionCalPurple
+	thingsCoralMuted        = s.LightDark(s.Hex("#8FAED4"), s.Hex("#5B7496"))
+	thingsGreenMuted        = s.LightDark(s.Hex("#8DBFA3"), s.Hex("#4B6E59"))
 	thingsAmberMuted        = s.LightDark(s.Hex("#CFC5B2"), s.Hex("#5B5344"))
-	thingsEventPastBg       = s.LightDark(s.Hex("#F6F2F3"), s.Hex("#252023"))
-	thingsTimeBlockPastBg   = s.LightDark(s.Hex("#F2F5F3"), s.Hex("#1E2521"))
-	thingsSubPastBg         = s.LightDark(s.Hex("#F5F6F8"), s.Hex("#1D2026"))
-	thingsDueActiveBg       = s.LightDark(s.Hex("#FFFBF2"), s.Hex("#2C2518"))
-	thingsDueOverdueBg      = s.LightDark(s.Hex("#FFF1F2"), s.Hex("#3A1E22"))
+	thingsEventPastBg       = s.LightDark(s.Hex("#F3F5F8"), s.Hex("#20242C"))
+	thingsTimeBlockPastBg   = s.LightDark(s.Hex("#F1F5F3"), s.Hex("#1D2521"))
+	thingsSubPastBg         = s.LightDark(s.Hex("#F5F4FA"), s.Hex("#201E28"))
+	thingsDueActiveBg       = s.LightDark(s.Hex("#FFF7E6"), s.Hex("#302615"))
+	thingsDueOverdueBg      = s.LightDark(s.Hex("#FEF0F0"), s.Hex("#3B1F22"))
 	thingsDueResolvedBg     = s.LightDark(s.Hex("#F5F6F8"), s.Hex("#1E2229"))
-	thingsPastColBg         = s.LightDark(s.RGBA(148, 163, 184, 0.055), s.RGBA(15, 23, 42, 0.24))
-	thingsPastTimeWash      = s.LightDark(s.RGBA(148, 163, 184, 0.085), s.RGBA(15, 23, 42, 0.30))
-	thingsDragPreviewBg     = s.LightDark(s.RGBA(46, 124, 246, 0.16), s.RGBA(76, 150, 255, 0.22))
-	thingsHourLineColor     = s.LightDark(s.Hex("#ECEFF4"), s.Hex("#262C36"))
-	thingsHalfHourLineColor = s.LightDark(s.Hex("#F4F6F9"), s.Hex("#20252E"))
+	thingsPastColBg         = s.LightDark(s.RGBA(148, 163, 184, 0.045), s.RGBA(15, 23, 42, 0.22))
+	thingsPastTimeWash      = s.LightDark(s.RGBA(148, 163, 184, 0.065), s.RGBA(15, 23, 42, 0.28))
+	thingsDragPreviewBg     = s.LightDark(s.RGBA(47, 128, 237, 0.14), s.RGBA(76, 150, 255, 0.22))
+	thingsHourLineColor     = s.LightDark(s.Hex("#EBEBEF"), s.Hex("#2A2D35"))
+	thingsHalfHourLineColor = s.LightDark(s.Hex("#F6F6F8"), s.Hex("#21242B"))
 
 	// Subtle elevated Things-style card surface.
 	thingsCardStyle = s.Of(
@@ -113,4 +119,28 @@ func ThingsDarkTheme() *ui.Theme {
 	t.FontSize = 13.5
 	t.Spacing = 4
 	return t
+}
+
+// calendarAccentAndTint converts a #RRGGBB hex color into a Notion Calendar-style
+// strong accent left-bar color and soft translucent tint background for light & dark themes.
+func calendarAccentAndTint(hexColor string) (accent s.Color, bg s.Color) {
+	h := strings.TrimPrefix(strings.TrimSpace(hexColor), "#")
+	if len(h) != 6 {
+		return notionCalBlue, thingsEventCardBg
+	}
+	var r, g, b uint8
+	if _, err := fmt.Sscanf(h, "%02x%02x%02x", &r, &g, &b); err != nil {
+		return notionCalBlue, thingsEventCardBg
+	}
+	return s.Hex("#" + h), s.LightDark(s.RGBA(r, g, b, 0.13), s.RGBA(r, g, b, 0.24))
+}
+
+var calendarColorSwatches = []string{
+	"#2F80ED", // Notion Calendar Blue
+	"#7C5CFA", // Subscription Purple
+	"#EE4B6A", // Coral
+	"#2BB673", // Green
+	"#F5B700", // Gold
+	"#1AA6B7", // Teal
+	"#8E8E93", // Neutral Gray
 }

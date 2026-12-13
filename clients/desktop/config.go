@@ -19,9 +19,10 @@ type ClientConfig struct {
 	AuthToken      string              `json:"auth_token"`
 	KeyID          string              `json:"key_id"`
 	KeyBundle      *protocol.KeyBundle `json:"key_bundle,omitempty"`
-	Theme          string              `json:"theme"`                      // "system" | "light" | "dark"
-	ShowInspector  *bool               `json:"show_inspector,omitempty"`   // nil defaults to true
-	DefaultCalView string              `json:"default_cal_view,omitempty"` // "month" | "week" | "day"
+	Theme             string              `json:"theme"`                         // "system" | "light" | "dark"
+	ShowInspector     *bool               `json:"show_inspector,omitempty"`      // nil defaults to true
+	DefaultCalView    string              `json:"default_cal_view,omitempty"`    // "month" | "week" | "day"
+	HiddenCalendarIDs []string            `json:"hidden_calendar_ids,omitempty"` // local-only hidden self-created calendar IDs in unified calendar
 }
 
 // ShowInspectorDefault reports whether the right inspector should be visible on launch.

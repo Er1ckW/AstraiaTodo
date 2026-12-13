@@ -23,6 +23,7 @@ func (a *App) renderDialogs() {
 	a.newListDialog(c)
 	a.newTagDialog(c)
 	a.newEventDialog(c)
+	a.newSubDialog(c)
 	a.parentCompleteDialog(c)
 }
 
@@ -71,40 +72,178 @@ func (a *App) parentCompleteDialog(c *ui.Context) {
 
 func (a *App) newListDialog(c *ui.Context) {
 	titleSig := ui.NewSignal("")
-	kindSig := ui.NewSignal("hybrid")
 
 	ui.Dialog(a.showNewListModal, func(panel ui.Element) {
-		panel.Style(s.Width(modalPanelWidth(c, 380)), s.MaxWidth(s.Percent(94)), s.Padding(18), s.Gap(12))
-		ui.Text("新建清单 / 日历").Style(s.FontSize(16), s.FontWeight(s.Bold))
+		panel.Style(s.Width(modalPanelWidth(c, 400)), s.MaxWidth(s.Percent(94)), s.Padding(18), s.Gap(12))
+		isCal := a.draftNewListKind.Peek() == "calendar"
+		colorSig := ui.NewSignal("#2F80ED")
+
+		headerTitle := "新建清单"
+		headerDesc := "管理待办任务、子任务与截止时间；设了日期或时间块的任务会自动汇入总日历"
+		namePlaceholder := "例如：工作项目 / 生活采购"
+		if isCal {
+			headerTitle = "新建日历"
+			headerDesc = "管理个人日程事件 (Event)，支持在左侧快捷开关是否叠加显示在总日历中"
+			namePlaceholder = "例如：个人日程 / 赛事安排"
+		}
+
+		ui.Column().Style(s.Gap(2)).Children(func() {
+			ui.Text(headerTitle).Style(s.FontSize(16), s.FontWeight(s.Bold))
+			ui.Text(headerDesc).Style(mutedSmallStyle)
+		})
+
 		submit := func() {
 			title := strings.TrimSpace(titleSig.Peek())
 			if title == "" {
 				return
 			}
-			l, err := a.eng.CreateList(engine.List{
+			kind := "task_list"
+			newList := engine.List{
 				Title: title,
-				Kind:  kindSig.Peek(),
-			})
+				Kind:  kind,
+			}
+			if isCal {
+				newList.Kind = "calendar"
+				if col := strings.TrimSpace(colorSig.Peek()); col != "" {
+					newList.Color = &col
+				}
+			}
+			l, err := a.eng.CreateList(newList)
 			if err != nil {
 				c.Toast("创建失败: " + err.Error())
 				return
 			}
 			titleSig.Set("")
 			a.showNewListModal.Set(false)
-			a.navID.Set("list:" + l.ID)
+			if isCal {
+				a.navID.Set("cal:" + l.ID)
+			} else {
+				a.navID.Set("list:" + l.ID)
+			}
 			a.RefreshAll()
 		}
+
 		ui.Form(func() {
 			ui.Field("名称", func() {
-				ui.TextInput(titleSig).Placeholder("例如：工作项目 / F1 观赛").OnSubmit(submit).Style(s.Width(s.Fill))
+				ui.TextInput(titleSig).Placeholder(namePlaceholder).OnSubmit(submit).Label("新建清单名称").Style(s.Width(s.Fill))
 			})
-			ui.Field("类型", func() {
-				ui.Select(kindSig, []string{"hybrid", "task_list", "calendar"})
-			})
+			if isCal {
+				ui.Field("日历配色", func() {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+						for _, hex := range calendarColorSwatches {
+							h := hex
+							ui.Button("").
+								Label("日历初始配色 " + h).
+								OnClick(func() { colorSig.Set(h) }).
+								Style(
+									s.Width(20),
+									s.Height(20),
+									s.Radius(10),
+									s.Padding(0),
+									s.Background(s.Hex(h)),
+									s.BorderWidth(2),
+									s.BorderColor(s.Palette.Background),
+									s.When(func() bool { return strings.EqualFold(colorSig.Get(), h) }, s.BorderColor(s.Palette.Text)),
+								)
+						}
+					})
+				})
+			}
 		})
 		ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
 			ui.Button("取消").OnClick(func() { a.showNewListModal.Set(false) })
 			ui.PrimaryButton("创建").OnClick(submit)
+		})
+	})
+}
+
+func (a *App) newSubDialog(c *ui.Context) {
+	titleSig := ui.NewSignal("")
+	urlSig := ui.NewSignal("")
+
+	ui.Dialog(a.showNewSubModal, func(panel ui.Element) {
+		panel.Style(s.Width(modalPanelWidth(c, 430)), s.MaxWidth(s.Percent(94)), s.Padding(18), s.Gap(12))
+		colorSig := ui.NewSignal("#7C5CFA")
+
+		ui.Column().Style(s.Gap(2)).Children(func() {
+			ui.Text("订阅外部日历 (ICS · 只读)").Style(s.FontSize(16), s.FontWeight(s.Bold))
+			ui.Text("日程内容来自外部 .ics 源，严格只读且仅缓存本地").Style(mutedSmallStyle)
+		})
+
+		submit := func() {
+			title := strings.TrimSpace(titleSig.Peek())
+			rawURL := strings.TrimSpace(urlSig.Peek())
+			if title == "" || rawURL == "" {
+				c.Toast("请填写订阅名称与 .ics 地址")
+				return
+			}
+			col := strings.TrimSpace(colorSig.Peek())
+			var colPtr *string
+			if col != "" {
+				colPtr = &col
+			}
+			created, err := a.eng.CreateCalendarSubscription(engine.CalendarSubscription{
+				Title:   title,
+				URL:     rawURL,
+				Color:   colPtr,
+				Enabled: true,
+			})
+			if err != nil {
+				c.Toast("添加订阅失败: " + err.Error())
+				return
+			}
+			titleSig.Set("")
+			urlSig.Set("")
+			a.showNewSubModal.Set(false)
+			a.navID.Set("sub:" + created.ID)
+			a.RefreshAll()
+			a.RefreshSingleSubscription(c, created.ID, func(err error) {
+				if err != nil {
+					c.Toast("已添加只读订阅「" + created.Title + "」，但暂未拉取成功: " + err.Error())
+				} else {
+					c.Toast("已订阅并同步只读日历「" + created.Title + "」")
+				}
+			})
+		}
+
+		ui.Form(func() {
+			ui.Field("订阅名称", func() {
+				ui.TextInput(titleSig).Placeholder("例如：F1 赛程 / 中国法定节假日").OnSubmit(submit).Label("新建订阅名称").Style(s.Width(s.Fill))
+			})
+			ui.Field("ICS 地址", func() {
+				ui.TextInput(urlSig).Placeholder("https:// 或 webcal:// .ics 订阅地址").OnSubmit(submit).Label("新建订阅地址").Style(s.Width(s.Fill))
+			})
+			ui.Field("显示配色", func() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+					for _, hex := range calendarColorSwatches {
+						h := hex
+						ui.Button("").
+							Label("订阅初始配色 " + h).
+							OnClick(func() { colorSig.Set(h) }).
+							Style(
+								s.Width(20),
+								s.Height(20),
+								s.Radius(10),
+								s.Padding(0),
+								s.Background(s.Hex(h)),
+								s.BorderWidth(2),
+								s.BorderColor(s.Palette.Background),
+								s.When(func() bool { return strings.EqualFold(colorSig.Get(), h) }, s.BorderColor(s.Palette.Text)),
+							)
+					}
+				})
+			})
+		})
+
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Button("打开 ICS 订阅设置").OnClick(func() {
+				a.showNewSubModal.Set(false)
+				a.OpenSettings(2)
+			}).Style(s.FontSize(12))
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.Button("取消").OnClick(func() { a.showNewSubModal.Set(false) })
+				ui.PrimaryButton("添加订阅").OnClick(submit)
+			})
 		})
 	})
 }
@@ -161,6 +300,32 @@ func (a *App) newEventDialog(c *ui.Context) {
 
 	ui.Dialog(a.showNewEventModal, func(panel ui.Element) {
 		panel.Style(s.Width(modalPanelWidth(c, 440)), s.MaxWidth(s.Percent(94)), s.Padding(18), s.Gap(12))
+
+		calNames := []string{"默认日历"}
+		calNameToID := map[string]string{"默认日历": ""}
+		selCalName := "默认日历"
+		draftCal := a.draftEventCalID.Peek()
+		var calContainers []engine.List
+		titleCounts := map[string]int{}
+		for _, l := range a.lists.Peek() {
+			if l.Kind == "calendar" {
+				calContainers = append(calContainers, l)
+				titleCounts[l.Title]++
+			}
+		}
+		for _, l := range calContainers {
+			lbl := l.Title
+			if titleCounts[l.Title] > 1 {
+				lbl = fmt.Sprintf("%s (%s)", l.Title, listKindLabel(l.Kind))
+			}
+			calNames = append(calNames, lbl)
+			calNameToID[lbl] = l.ID
+			if l.ID == draftCal {
+				selCalName = lbl
+			}
+		}
+		calNameSig := ui.NewSignal(selCalName)
+
 		ui.Column().Style(s.Gap(2)).Children(func() {
 			ui.Text("新建日程 (Event)").Style(s.FontSize(16), s.FontWeight(s.Bold))
 			ui.Text("日程随时间流逝，不会触发逾期或要求勾选完成").Style(mutedSmallStyle)
@@ -215,6 +380,9 @@ func (a *App) newEventDialog(c *ui.Context) {
 				EndAt:    endAt,
 				Status:   "confirmed",
 			}
+			if cid := calNameToID[calNameSig.Peek()]; cid != "" {
+				ev.CalendarID = &cid
+			}
 			if l := strings.TrimSpace(locSig.Peek()); l != "" {
 				ev.Location = &l
 			}
@@ -231,6 +399,8 @@ func (a *App) newEventDialog(c *ui.Context) {
 			rruleSig.Set("")
 			a.showNewEventModal.Set(false)
 			a.selectedTaskID.Set("")
+			a.selectedSubID.Set("")
+			a.selectedSubEvent.Set(nil)
 			a.selectedEventID.Set(created.ID)
 			a.RefreshAll()
 			c.Toast("已创建日程「" + created.Title + "」")
@@ -238,6 +408,9 @@ func (a *App) newEventDialog(c *ui.Context) {
 		ui.Form(func() {
 			ui.Field("日程标题", func() {
 				ui.TextInput(titleSig).Placeholder("例如：F1 阿布扎比正赛 / 团队例会").OnSubmit(submit).Label("新建日程标题").Style(s.Width(s.Fill))
+			})
+			ui.Field("所属日历", func() {
+				ui.Select(calNameSig, calNames).Label("新建日程所属日历").Style(s.Width(s.Fill))
 			})
 			ui.Field("全天", func() {
 				ui.Switch(allDaySig, "全天事件")

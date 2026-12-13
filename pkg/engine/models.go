@@ -3,7 +3,10 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
+
+	"astraia-todo/pkg/protocol"
 )
 
 const (
@@ -11,7 +14,82 @@ const (
 	ExtKeyRecurrence         = "astraia.recurrence"
 	ExtKeyListNotes          = "astraia.notes"
 	ExtKeyListDueDate        = "astraia.due_date"
+	ExtCustomPropPrefix      = "prop."
 )
+
+// CustomProperty represents a user-defined property stored under ext.prop.<name>.
+type CustomProperty struct {
+	Key   string // full ext map key, e.g. "prop.预计耗时"
+	Name  string // display name without "prop." prefix
+	Value string
+}
+
+// CustomPropertyExtKey validates and normalizes a user-provided custom property name
+// into an ext key ("prop.<name>") compatible with protocol.ValidateExtField.
+func CustomPropertyExtKey(name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "", errors.New("属性名不能为空")
+	}
+	sanitized := strings.ReplaceAll(trimmed, ".", "·")
+	key := ExtCustomPropPrefix + sanitized
+	if err := protocol.ValidateExtField(protocol.ExtPrefix + key); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+func isNullOrEmptyRaw(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	return s == "" || s == "null"
+}
+
+func extractCustomProperties(ext map[string]json.RawMessage) []CustomProperty {
+	if len(ext) == 0 {
+		return nil
+	}
+	var out []CustomProperty
+	for k, raw := range ext {
+		if !strings.HasPrefix(k, ExtCustomPropPrefix) || isNullOrEmptyRaw(raw) {
+			continue
+		}
+		var val string
+		if err := json.Unmarshal(raw, &val); err != nil {
+			val = string(raw)
+		}
+		out = append(out, CustomProperty{
+			Key:   k,
+			Name:  strings.TrimPrefix(k, ExtCustomPropPrefix),
+			Value: val,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Key < out[j].Key
+	})
+	return out
+}
+
+func extractExtraThirdPartyExtKeys(ext map[string]json.RawMessage, internalKeys ...string) []string {
+	if len(ext) == 0 {
+		return nil
+	}
+	skip := make(map[string]bool, len(internalKeys))
+	for _, k := range internalKeys {
+		skip[k] = true
+	}
+	var out []string
+	for k, raw := range ext {
+		if strings.HasPrefix(k, ExtCustomPropPrefix) || skip[k] || isNullOrEmptyRaw(raw) {
+			continue
+		}
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
 
 type List struct {
 	ID       string                     `json:"id"`
@@ -55,6 +133,16 @@ func (l List) DueDate() string {
 		return ""
 	}
 	return s
+}
+
+// CustomProperties returns sorted user-defined properties stored in ext.prop.* for the list/project.
+func (l List) CustomProperties() []CustomProperty {
+	return extractCustomProperties(l.Ext)
+}
+
+// ThirdPartyExtKeys returns sorted non-null, non-internal third-party extension keys for the list/project.
+func (l List) ThirdPartyExtKeys() []string {
+	return extractExtraThirdPartyExtKeys(l.Ext, ExtKeyListNotes, ExtKeyListDueDate)
 }
 
 type Task struct {
@@ -110,6 +198,16 @@ func (t Task) RecurrencePolicy() *RecurrencePolicy {
 		return nil
 	}
 	return &p
+}
+
+// CustomProperties returns sorted user-defined properties stored in ext.prop.* for the task.
+func (t Task) CustomProperties() []CustomProperty {
+	return extractCustomProperties(t.Ext)
+}
+
+// ThirdPartyExtKeys returns sorted non-null, non-internal third-party extension keys for the task.
+func (t Task) ThirdPartyExtKeys() []string {
+	return extractExtraThirdPartyExtKeys(t.Ext, ExtKeySequentialSubtasks, ExtKeyRecurrence)
 }
 
 // WorkdayICSRule binds a local CalendarSubscription into a WorkdayProfile so

@@ -1463,7 +1463,15 @@ func (a *App) todayEventsBanner(c *ui.Context) {
 		).
 		Children(func() {
 			ui.DynamicOn(func() string {
-				return fmt.Sprintf("%p|%s", a.todayCalData.Get(), a.todayStr())
+				var sb strings.Builder
+				for _, sub := range a.subscriptions.Get() {
+					col := ""
+					if sub.Color != nil {
+						col = *sub.Color
+					}
+					fmt.Fprintf(&sb, "%s:%v:%s;", sub.ID, sub.Enabled, col)
+				}
+				return fmt.Sprintf("%p|%s|%d|%s", a.todayCalData.Get(), a.todayStr(), a.hiddenCalRev.Get(), sb.String())
 			}, func(_ string) {
 				today := a.todayStr()
 				cal := a.todayCalData.Peek()
@@ -1471,7 +1479,13 @@ func (a *App) todayEventsBanner(c *ui.Context) {
 					cal = &engine.CalendarRangeResult{}
 				}
 
-				events := append([]engine.EventOccurrence(nil), cal.Events...)
+				var events []engine.EventOccurrence
+				for _, occ := range cal.Events {
+					if occ.CalendarID != nil && a.IsCalendarHidden(*occ.CalendarID) {
+						continue
+					}
+					events = append(events, occ)
+				}
 				sort.Slice(events, func(i, j int) bool {
 					if events[i].IsAllDay != events[j].IsAllDay {
 						return events[i].IsAllDay
@@ -1516,10 +1530,13 @@ func (a *App) todayEventsBanner(c *ui.Context) {
 				}
 
 				nowUTC := a.nowFn().UTC()
+				lists := a.lists.Peek()
+				subsMeta := a.subscriptions.Peek()
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					for _, occ := range events {
 						occCopy := occ
 						elapsed := IsEventSliceElapsed(occCopy, today, nowUTC)
+						accent, _ := eventAccentAndTint(occCopy.Color, occCopy.CalendarID, lists)
 						rowAttrs := []s.Attr{
 							s.Width(s.Fill),
 							s.Padding(6, 10),
@@ -1528,7 +1545,7 @@ func (a *App) todayEventsBanner(c *ui.Context) {
 							s.Radius(6),
 							s.Background(s.Palette.Background),
 							s.BorderWidth(0, 0, 0, 3),
-							s.BorderColor(thingsCoral),
+							s.BorderColor(accent),
 							s.Cursor(s.CursorPointer),
 						}
 						if elapsed {
@@ -1547,9 +1564,7 @@ func (a *App) todayEventsBanner(c *ui.Context) {
 						}
 						rowEl := ui.Row().
 							OnClick(func() {
-								a.selectedTaskID.Set("")
-								a.selectedEventID.Set(occCopy.EventID)
-								a.RefreshAll()
+								a.SelectEventAndReveal(c, occCopy.EventID)
 							}).
 							Style(rowAttrs...)
 						a.attachEventOccurrenceContextMenu(c, rowEl, occCopy, nil)
@@ -1579,43 +1594,51 @@ func (a *App) todayEventsBanner(c *ui.Context) {
 						})
 					}
 					for _, sev := range subs {
-						if IsSubEventSliceElapsed(sev, today, nowUTC) {
-							ui.Row().Style(
-								s.Width(s.Fill),
-								s.Padding(5, 10),
-								s.Gap(8),
-								s.Align(s.Center),
-								s.Radius(6),
-								s.Background(thingsSubPastBg),
-								s.BorderWidth(1),
-								s.BorderStyle(s.Dashed),
-								s.BorderColor(s.Palette.Border),
-								s.Opacity(0.62),
-							).Children(func() {
-								ui.Text("订阅 · "+formatTimeWindow(sev.StartAt, sev.EndAt, sev.IsAllDay)).Style(mutedSmallStyle)
-								ui.Text(sev.Title).Style(s.FontSize(12), s.Grow(1), s.TextColor(s.Palette.TextMuted))
-								if sev.Location != nil && *sev.Location != "" {
-									ui.Text(*sev.Location).Style(mutedSmallStyle)
-								}
-							})
+						sevCopy := sev
+						subAccent, _ := subEventAccentAndTint(sevCopy.SubscriptionID, subsMeta)
+						if IsSubEventSliceElapsed(sevCopy, today, nowUTC) {
+							ui.Row().
+								OnClick(func() { a.OpenSubEventInspector(c, sevCopy) }).
+								Style(
+									s.Width(s.Fill),
+									s.Padding(5, 10),
+									s.Gap(8),
+									s.Align(s.Center),
+									s.Radius(6),
+									s.Background(thingsSubPastBg),
+									s.BorderWidth(1),
+									s.BorderStyle(s.Dashed),
+									s.BorderColor(s.Palette.Border),
+									s.Cursor(s.CursorPointer),
+									s.Opacity(0.62),
+								).Children(func() {
+									ui.Text("订阅 · "+formatTimeWindow(sevCopy.StartAt, sevCopy.EndAt, sevCopy.IsAllDay)).Style(mutedSmallStyle)
+									ui.Text(sevCopy.Title).Style(s.FontSize(12), s.Grow(1), s.TextColor(s.Palette.TextMuted))
+									if sevCopy.Location != nil && *sevCopy.Location != "" {
+										ui.Text(*sevCopy.Location).Style(mutedSmallStyle)
+									}
+								})
 						} else {
-							ui.Row().Style(
-								s.Width(s.Fill),
-								s.Padding(5, 10),
-								s.Gap(8),
-								s.Align(s.Center),
-								s.Radius(6),
-								s.Background(s.Palette.Background),
-								s.BorderWidth(1),
-								s.BorderStyle(s.Dashed),
-								s.BorderColor(thingsSubAccent),
-							).Children(func() {
-								ui.Text("订阅 · "+formatTimeWindow(sev.StartAt, sev.EndAt, sev.IsAllDay)).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(thingsSubAccent))
-								ui.Text(sev.Title).Style(s.FontSize(12), s.Grow(1), s.TextColor(s.Palette.Text))
-								if sev.Location != nil && *sev.Location != "" {
-									ui.Text(*sev.Location).Style(mutedSmallStyle)
-								}
-							})
+							ui.Row().
+								OnClick(func() { a.OpenSubEventInspector(c, sevCopy) }).
+								Style(
+									s.Width(s.Fill),
+									s.Padding(5, 10),
+									s.Gap(8),
+									s.Align(s.Center),
+									s.Radius(6),
+									s.Background(s.Palette.Background),
+									s.BorderWidth(1),
+									s.BorderStyle(s.Dashed),
+									s.BorderColor(subAccent),
+									s.Cursor(s.CursorPointer),
+								).Children(func() {
+									ui.Text("订阅 · "+formatTimeWindow(sevCopy.StartAt, sevCopy.EndAt, sevCopy.IsAllDay)).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(subAccent))
+									ui.Text(sevCopy.Title).Style(s.FontSize(12), s.Grow(1), s.TextColor(s.Palette.Text))
+									if sevCopy.Location != nil && *sevCopy.Location != "" {
+										ui.Text(*sevCopy.Location).Style(mutedSmallStyle)
+									}
+								})
 						}
 					}
 				})

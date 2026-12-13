@@ -19,11 +19,27 @@ func svgBarIcon(svg *ui.SVG) func(p *ui.Painter, r ui.Rect, color s.Color) {
 
 func (a *App) mobileHeaderTitle() string {
 	nav := a.navID.Get()
-	switch nav {
-	case "settings":
+	switch {
+	case nav == "settings":
 		return "设置"
-	case "calendar":
+	case nav == "calendar":
 		return "日程与时间块"
+	case strings.HasPrefix(nav, "cal:"):
+		id := strings.TrimPrefix(nav, "cal:")
+		for _, l := range a.lists.Get() {
+			if l.ID == id {
+				return l.Title
+			}
+		}
+		return "日程与时间块"
+	case strings.HasPrefix(nav, "sub:"):
+		id := strings.TrimPrefix(nav, "sub:")
+		for _, sub := range a.subscriptions.Get() {
+			if sub.ID == id {
+				return sub.Title + " (只读)"
+			}
+		}
+		return "只读订阅日历"
 	default:
 		return a.currentNavTitle()
 	}
@@ -97,13 +113,18 @@ func (a *App) mobileShellView(c *ui.Context) {
 							})
 					},
 					Trailing: func() {
-						ui.Show(func() bool { return strings.HasPrefix(a.navID.Get(), "list:") }, func() {
+						ui.Show(func() bool {
+							nav := a.navID.Get()
+							return strings.HasPrefix(nav, "list:") || strings.HasPrefix(nav, "cal:")
+						}, func() {
 							ui.Button("").
 								Label("查看项目详情").
 								OnClick(func() {
 									nav := a.navID.Peek()
 									if strings.HasPrefix(nav, "list:") {
 										a.OpenProjectInspector(c, strings.TrimPrefix(nav, "list:"))
+									} else if strings.HasPrefix(nav, "cal:") {
+										a.OpenProjectInspector(c, strings.TrimPrefix(nav, "cal:"))
 									}
 								}).
 								Style(s.Padding(6, 8), s.Background(s.Transparent), s.BorderWidth(0)).
@@ -111,7 +132,24 @@ func (a *App) mobileShellView(c *ui.Context) {
 									ui.Icon(iconInfo).Style(s.Width(18), s.Height(18), s.TextColor(thingsBlue))
 								})
 						})
-						ui.Show(func() bool { return a.navID.Get() == "calendar" }, func() {
+						ui.Show(func() bool { return strings.HasPrefix(a.navID.Get(), "sub:") }, func() {
+							ui.Button("").
+								Label("查看订阅详情").
+								OnClick(func() {
+									nav := a.navID.Peek()
+									if strings.HasPrefix(nav, "sub:") {
+										a.OpenSubscriptionInspector(c, strings.TrimPrefix(nav, "sub:"))
+									}
+								}).
+								Style(s.Padding(6, 8), s.Background(s.Transparent), s.BorderWidth(0)).
+								Children(func() {
+									ui.Icon(iconInfo).Style(s.Width(18), s.Height(18), s.TextColor(notionCalPurple))
+								})
+						})
+						ui.Show(func() bool {
+							nav := a.navID.Get()
+							return isCalendarNav(nav) && !isReadOnlySubNav(nav)
+						}, func() {
 							ui.Button("待排期").
 								Label("打开待排期任务").
 								OnClick(func() { a.mobilePoolSheetOpen.Set(true) }).
@@ -139,13 +177,13 @@ func (a *App) mobileShellView(c *ui.Context) {
 				ui.Show(
 					func() bool {
 						nav := a.navID.Get()
-						return nav != "settings" && nav != "completed"
+						return nav != "settings" && nav != "completed" && !isReadOnlySubNav(nav)
 					},
 					func() {
 						mobile.FloatingButton("快速添加", svgBarIcon(iconPlus)).
 							Style(s.Position(s.Absolute), s.Right(16), s.Bottom(16)).
 							OnClick(func() {
-								if a.navID.Peek() == "calendar" {
+								if isCalendarNav(a.navID.Peek()) {
 									a.openNewEventModal(a.calFocusDate.Peek().Format("2006-01-02"), "18:00", "20:00", false)
 									return
 								}
@@ -228,7 +266,7 @@ func (a *App) mobileShellView(c *ui.Context) {
 
 func (a *App) mobileDrawerContent(c *ui.Context) {
 	navTo := func(navID string) {
-		if navID == "calendar" && isCompactViewportPeek(c) && a.calViewMode.Peek() == calModeWeek {
+		if isCalendarNav(navID) && isCompactViewportPeek(c) && a.calViewMode.Peek() == calModeWeek {
 			a.calViewMode.Set(calModeDay)
 		}
 		a.navID.Set(navID)
@@ -291,13 +329,21 @@ func (a *App) mobileDrawerContent(c *ui.Context) {
 						drawerNavRow("completed", "抽屉: 已完成", "已完成", iconLogbookGreen, nil)
 					})
 
-					mobile.Section("清单与日历", func() {
-						ui.For(a.lists, func(l engine.List) string { return l.ID }, func(l engine.List) {
+					mobile.Section("清单", func() {
+						taskListsFn := func() []engine.List {
+							var out []engine.List
+							for _, l := range a.lists.Get() {
+								if l.Kind != "calendar" {
+									out = append(out, l)
+								}
+							}
+							return out
+						}
+						ui.For(taskListsFn, func(l engine.List) string { return l.ID }, func(l engine.List) {
 							lCopy := l
 							navTarget := "list:" + lCopy.ID
 							mobile.ListRow(mobile.RowOptions{
 								Title:      lCopy.Title,
-								Subtitle:   listKindLabel(lCopy.Kind),
 								Disclosure: true,
 								Leading: func() {
 									ui.Icon(iconList).Style(s.Width(17), s.Height(17))
@@ -312,7 +358,70 @@ func (a *App) mobileDrawerContent(c *ui.Context) {
 								Style(s.Width(s.Fill), s.Justify(s.Start)).
 								OnClick(func() {
 									a.mobileDrawerOpen.Set(false)
+									a.draftNewListKind.Set("task_list")
 									a.showNewListModal.Set(true)
+								})
+						})
+					})
+
+					mobile.Section("日历", func() {
+						calListsFn := func() []engine.List {
+							var out []engine.List
+							for _, l := range a.lists.Get() {
+								if l.Kind == "calendar" {
+									out = append(out, l)
+								}
+							}
+							return out
+						}
+						ui.For(calListsFn, func(l engine.List) string { return l.ID }, func(l engine.List) {
+							lCopy := l
+							navTarget := "cal:" + lCopy.ID
+							mobile.ListRow(mobile.RowOptions{
+								Title:      lCopy.Title,
+								Disclosure: true,
+								Leading: func() {
+									ui.Icon(iconCalendar).Style(s.Width(17), s.Height(17))
+								},
+							}).
+								Label("导航日历: "+lCopy.Title).
+								Style(s.When(func() bool { return a.navID.Get() == navTarget }, s.Background(thingsRowSelectedBg))).
+								OnClick(func() { navTo(navTarget) })
+						})
+						ui.For(a.subscriptions, func(sub engine.CalendarSubscription) string {
+							return fmt.Sprintf("%s|%v|%s", sub.ID, sub.Enabled, sub.Title)
+						}, func(sub engine.CalendarSubscription) {
+							subCopy := sub
+							navTarget := "sub:" + subCopy.ID
+							subDesc := "只读订阅"
+							if !subCopy.Enabled {
+								subDesc = "只读订阅 · 总日历已隐藏"
+							}
+							mobile.ListRow(mobile.RowOptions{
+								Title:      subCopy.Title,
+								Subtitle:   subDesc,
+								Disclosure: true,
+								Leading: func() {
+									ui.Icon(iconRss).Style(s.Width(17), s.Height(17), s.TextColor(notionCalPurple))
+								},
+							}).
+								Label("导航订阅: "+subCopy.Title).
+								Style(s.When(func() bool { return a.navID.Get() == navTarget }, s.Background(thingsRowSelectedBg))).
+								OnClick(func() { navTo(navTarget) })
+						})
+						ui.Row().Style(s.Width(s.Fill), s.Padding(8, 16), s.Gap(8)).Children(func() {
+							ui.Button("+ 新建日历").
+								Style(s.Grow(1), s.Justify(s.Start)).
+								OnClick(func() {
+									a.mobileDrawerOpen.Set(false)
+									a.draftNewListKind.Set("calendar")
+									a.showNewListModal.Set(true)
+								})
+							ui.Button("+ 订阅日历").
+								Style(s.Justify(s.Center)).
+								OnClick(func() {
+									a.mobileDrawerOpen.Set(false)
+									a.showNewSubModal.Set(true)
 								})
 						})
 					})

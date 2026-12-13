@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"astraia-todo/pkg/engine"
 	"astraia-todo/pkg/protocol"
@@ -36,19 +37,16 @@ var (
 )
 
 func listKindLabel(kind string) string {
-	switch kind {
-	case "task_list":
-		return "清单"
-	case "calendar":
+	if kind == "calendar" {
 		return "日历"
-	default:
-		return "通用"
 	}
+	return "清单"
 }
 
 func (a *App) sidebarPane() {
 	c := ui.Current()
 	listsOpen := ui.NewSignal(true)
+	calendarsOpen := ui.NewSignal(true)
 	tagsOpen := ui.NewSignal(true)
 
 	ui.Column().Style(
@@ -130,8 +128,17 @@ func (a *App) sidebarPane() {
 					ui.SidebarItem("completed", iconLogbookGreen, "已完成")
 				})
 
-				ui.SidebarSection("清单与日历", listsOpen, func() {
-					ui.For(a.lists, func(l engine.List) string { return l.ID }, func(l engine.List) {
+				ui.SidebarSection("清单", listsOpen, func() {
+					taskListsFn := func() []engine.List {
+						var out []engine.List
+						for _, l := range a.lists.Get() {
+							if l.Kind != "calendar" {
+								out = append(out, l)
+							}
+						}
+						return out
+					}
+					ui.For(taskListsFn, func(l engine.List) string { return l.ID }, func(l engine.List) {
 						lCopy := l
 						targetKey := "list:" + lCopy.ID
 						attachSidebarDrop(ui.SidebarItem(targetKey, iconList, lCopy.Title).
@@ -141,12 +148,246 @@ func (a *App) sidebarPane() {
 								})
 							}).
 							Children(func() {
-								ui.Text(listKindLabel(lCopy.Kind)).Style(mutedSmallStyle)
+								if lCopy.Color != nil && strings.TrimSpace(*lCopy.Color) != "" {
+									ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(s.Hex(*lCopy.Color)), s.NoShrink(true))
+								}
 							}), targetKey)
 					})
 					ui.Button("+ 新建清单").
-						OnClick(func() { a.showNewListModal.Set(true) }).
+						OnClick(func() {
+							a.draftNewListKind.Set("task_list")
+							a.showNewListModal.Set(true)
+						}).
 						Style(s.Width(s.Fill), s.Justify(s.Start), s.Margin(4, 0, 0, 0))
+				})
+
+				ui.SidebarSection("日历", calendarsOpen, func() {
+					calListsFn := func() []engine.List {
+						var out []engine.List
+						for _, l := range a.lists.Get() {
+							if l.Kind == "calendar" {
+								out = append(out, l)
+							}
+						}
+						return out
+					}
+					calVisualKey := func(calID string) string {
+						_ = a.hiddenCalRev.Get()
+						col := ""
+						for _, x := range a.lists.Get() {
+							if x.ID == calID && x.Color != nil {
+								col = strings.TrimSpace(*x.Color)
+								break
+							}
+						}
+						return fmt.Sprintf("%s|%v", col, a.IsCalendarHidden(calID))
+					}
+					subVisualKey := func(subID string) string {
+						for _, x := range a.subscriptions.Get() {
+							if x.ID == subID {
+								col := ""
+								if x.Color != nil {
+									col = strings.TrimSpace(*x.Color)
+								}
+								return fmt.Sprintf("%s|%v", col, x.Enabled)
+							}
+						}
+						return "|false"
+					}
+					resolveListColor := func(calID string, fallback *string) s.Color {
+						if l, ok := a.listByID(calID); ok && l.Color != nil && strings.TrimSpace(*l.Color) != "" {
+							return s.Hex(*l.Color)
+						}
+						if fallback != nil && strings.TrimSpace(*fallback) != "" {
+							return s.Hex(*fallback)
+						}
+						return notionCalBlue
+					}
+
+					ui.For(calListsFn, func(l engine.List) string { return l.ID }, func(l engine.List) {
+						calID := l.ID
+						calTitle := l.Title
+						fallbackColor := l.Color
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(2)).Children(func() {
+							ui.SidebarItem("cal:"+calID, iconCalendar, calTitle).
+								ContextMenu(func(m *ui.Menu) {
+									lbl := "在总日历中隐藏"
+									if a.IsCalendarHidden(calID) {
+										lbl = "在总日历中显示"
+									}
+									m.Item(lbl).OnClick(func() {
+										a.ToggleCalendarVisibility(calID)
+									})
+									m.Item("查看日历详情与配色").OnClick(func() {
+										a.OpenProjectInspector(c, calID)
+									})
+									m.Separator()
+									m.Item("删除日历「" + calTitle + "」").Danger().OnClick(func() {
+										a.DeleteEntityWithUndo(c, protocol.EntityList, calID, calTitle)
+									})
+								}).
+								Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip)).
+								Children(func() {
+									ui.DynamicOn(func() string { return calVisualKey(calID) }, func(_ string) {
+										calColor := resolveListColor(calID, fallbackColor)
+										dotAttrs := []s.Attr{s.Width(8), s.Height(8), s.Radius(4), s.Background(calColor), s.NoShrink(true)}
+										if a.IsCalendarHidden(calID) {
+											dotAttrs = append(dotAttrs, s.Opacity(0.28))
+										}
+										ui.Box().Style(dotAttrs...)
+									})
+								})
+
+							ui.Button("").
+								Label("切换日历显示: " + calTitle).
+								Tooltip("在「日程与时间块」总视图中显示 / 隐藏").
+								OnClick(func() { a.ToggleCalendarVisibility(calID) }).
+								Style(
+									s.Padding(4, 5),
+									s.Radius(6),
+									s.Background(s.Transparent),
+									s.BorderWidth(0),
+									s.NoShrink(true),
+									s.Hover(s.Background(s.Palette.SurfaceHover)),
+								).
+								Children(func() {
+									ui.DynamicOn(func() string { return calVisualKey(calID) }, func(_ string) {
+										if !a.IsCalendarHidden(calID) {
+											ui.Icon(iconEye).Style(s.Width(13), s.Height(13), s.TextColor(resolveListColor(calID, fallbackColor)))
+										} else {
+											ui.Icon(iconEyeOff).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted), s.Opacity(0.6))
+										}
+									})
+								})
+						})
+					})
+
+					ui.Show(func() bool { return len(a.subscriptions.Get()) > 0 }, func() {
+						ui.Text("外部订阅 · 只读").Style(
+							s.FontSize(10.5),
+							s.FontWeight(s.Semibold),
+							s.TextColor(s.Palette.TextMuted),
+							s.Padding(6, 6, 2, 6),
+						)
+					})
+
+					ui.For(a.subscriptions, func(sub engine.CalendarSubscription) string { return sub.ID }, func(sub engine.CalendarSubscription) {
+						subID := sub.ID
+						subTitle := sub.Title
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(2)).Children(func() {
+							ui.SidebarItem("sub:"+subID, iconRss, subTitle).
+								ContextMenu(func(m *ui.Menu) {
+									cur, ok := a.subByID(subID)
+									enabled := sub.Enabled
+									if ok {
+										enabled = cur.Enabled
+									}
+									m.Item("立即刷新订阅").OnClick(func() {
+										a.RefreshSingleSubscription(c, subID, func(err error) {
+											if err != nil {
+												c.Toast("刷新订阅失败: " + err.Error())
+											} else {
+												c.Toast("已刷新订阅「" + subTitle + "」")
+											}
+										})
+									})
+									toggleLbl := "在总日历中隐藏"
+									if !enabled {
+										toggleLbl = "在总日历中显示"
+									}
+									m.Item(toggleLbl).OnClick(func() {
+										a.SetSubscriptionEnabled(c, subID, !enabled)
+									})
+									m.Item("查看订阅信息与配色").OnClick(func() {
+										a.OpenSubscriptionInspector(c, subID)
+									})
+									m.Separator()
+									m.Item("前往设置管理订阅").OnClick(func() {
+										a.OpenSettings(2)
+									})
+								}).
+								Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip)).
+								Children(func() {
+									ui.DynamicOn(func() string { return subVisualKey(subID) }, func(_ string) {
+										cur, ok := a.subByID(subID)
+										if !ok {
+											cur = sub
+										}
+										dotCol := notionCalPurple
+										if cur.Color != nil && strings.TrimSpace(*cur.Color) != "" {
+											dotCol = s.Hex(*cur.Color)
+										}
+										dotAttrs := []s.Attr{s.Width(7), s.Height(7), s.Radius(4), s.Background(dotCol), s.NoShrink(true)}
+										if !cur.Enabled {
+											dotAttrs = append(dotAttrs, s.Opacity(0.28))
+										}
+										ui.Box().Style(dotAttrs...)
+										ui.Text("只读").Style(
+											s.FontSize(9.5),
+											s.Padding(1, 4),
+											s.Radius(4),
+											s.Background(thingsPillBg),
+											s.TextColor(s.Palette.TextMuted),
+											s.NoWrap(true),
+											s.NoShrink(true),
+										)
+									})
+								})
+
+							ui.Button("").
+								Label("切换订阅显示: " + subTitle).
+								Tooltip("在「日程与时间块」总视图中显示 / 隐藏此只读订阅").
+								OnClick(func() {
+									cur, ok := a.subByID(subID)
+									enabled := sub.Enabled
+									if ok {
+										enabled = cur.Enabled
+									}
+									a.SetSubscriptionEnabled(c, subID, !enabled)
+								}).
+								Style(
+									s.Padding(4, 5),
+									s.Radius(6),
+									s.Background(s.Transparent),
+									s.BorderWidth(0),
+									s.NoShrink(true),
+									s.Hover(s.Background(s.Palette.SurfaceHover)),
+								).
+								Children(func() {
+									ui.DynamicOn(func() string { return subVisualKey(subID) }, func(_ string) {
+										cur, ok := a.subByID(subID)
+										if !ok {
+											cur = sub
+										}
+										subCol := notionCalPurple
+										if cur.Color != nil && strings.TrimSpace(*cur.Color) != "" {
+											subCol = s.Hex(*cur.Color)
+										}
+										if cur.Enabled {
+											ui.Icon(iconEye).Style(s.Width(13), s.Height(13), s.TextColor(subCol))
+										} else {
+											ui.Icon(iconEyeOff).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted), s.Opacity(0.6))
+										}
+									})
+								})
+						})
+					})
+
+					ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Margin(4, 0, 0, 0)).Children(func() {
+						ui.Button("+ 新建日历").
+							OnClick(func() {
+								a.draftNewListKind.Set("calendar")
+								a.showNewListModal.Set(true)
+							}).
+							Style(s.Grow(1), s.MinWidth(0), s.Justify(s.Start))
+						ui.Button("+ 订阅").
+							Label("+ 订阅日历").
+							Tooltip("添加外部只读 ICS 日历订阅").
+							OnClick(func() {
+								a.showNewSubModal.Set(true)
+							}).
+							Style(s.Padding(6, 8), s.NoShrink(true))
+					})
 				})
 
 				ui.SidebarSection("标签", tagsOpen, func() {

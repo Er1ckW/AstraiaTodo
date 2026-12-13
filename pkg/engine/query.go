@@ -628,21 +628,47 @@ func (e *Engine) GetTimeBlocksForTask(taskID string) ([]TimeBlock, error) {
 	return out, rows.Err()
 }
 
+func calendarRangeDateBounds(rangeStart, rangeEnd time.Time) (startISO, endISO, startDate, endDate, allDayEndExclusive string) {
+	startISO = rangeStart.UTC().Format(time.RFC3339)
+	endISO = rangeEnd.UTC().Format(time.RFC3339)
+	startDate = rangeStart.UTC().Format("2006-01-02")
+	endUTC := rangeEnd.UTC()
+	endDate = endUTC.Format("2006-01-02")
+	allDayEndExclusive = endDate
+	if endUTC.Hour() != 0 || endUTC.Minute() != 0 || endUTC.Second() != 0 || endUTC.Nanosecond() != 0 {
+		allDayEndExclusive = endUTC.AddDate(0, 0, 1).Format("2006-01-02")
+	}
+	return startISO, endISO, startDate, endDate, allDayEndExclusive
+}
+
+func scanCachedSubEvents(rows *sql.Rows) ([]CachedSubEvent, error) {
+	defer rows.Close()
+	var out []CachedSubEvent
+	for rows.Next() {
+		var sev CachedSubEvent
+		var loc, url sql.NullString
+		var isAllDay int64
+		if err := rows.Scan(
+			&sev.SubscriptionID, &sev.UID, &sev.RecurrenceID, &sev.Title, &sev.Notes,
+			&loc, &url, &isAllDay, &sev.StartAt, &sev.EndAt, &sev.FetchedAt,
+		); err != nil {
+			return nil, err
+		}
+		sev.Location = nsPtr(loc)
+		sev.URL = nsPtr(url)
+		sev.IsAllDay = isAllDay != 0
+		out = append(out, sev)
+	}
+	return out, rows.Err()
+}
+
 // GetCalendarRange returns cleanly separated Events (expanded), TimeBlocks, DueTasks, and cached SubscriptionEvents.
 func (e *Engine) GetCalendarRange(rangeStart, rangeEnd time.Time) (*CalendarRangeResult, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	res := &CalendarRangeResult{}
-	startISO := rangeStart.UTC().Format(time.RFC3339)
-	endISO := rangeEnd.UTC().Format(time.RFC3339)
-	startDate := rangeStart.UTC().Format("2006-01-02")
-	endUTC := rangeEnd.UTC()
-	endDate := endUTC.Format("2006-01-02")
-	allDayEndExclusive := endDate
-	if endUTC.Hour() != 0 || endUTC.Minute() != 0 || endUTC.Second() != 0 || endUTC.Nanosecond() != 0 {
-		allDayEndExclusive = endUTC.AddDate(0, 0, 1).Format("2006-01-02")
-	}
+	startISO, endISO, startDate, endDate, allDayEndExclusive := calendarRangeDateBounds(rangeStart, rangeEnd)
 
 	// 1. Non-recurring, non-exception events overlapping range
 	rows, err := e.db.Query(
@@ -780,25 +806,37 @@ func (e *Engine) GetCalendarRange(rangeStart, rangeEnd time.Time) (*CalendarRang
 	if err != nil {
 		return nil, err
 	}
-	for subRows.Next() {
-		var sev CachedSubEvent
-		var loc, url sql.NullString
-		var isAllDay int64
-		if err := subRows.Scan(
-			&sev.SubscriptionID, &sev.UID, &sev.RecurrenceID, &sev.Title, &sev.Notes,
-			&loc, &url, &isAllDay, &sev.StartAt, &sev.EndAt, &sev.FetchedAt,
-		); err != nil {
-			_ = subRows.Close()
-			return nil, err
-		}
-		sev.Location = nsPtr(loc)
-		sev.URL = nsPtr(url)
-		sev.IsAllDay = isAllDay != 0
-		res.SubscriptionEvents = append(res.SubscriptionEvents, sev)
+	subEvents, err := scanCachedSubEvents(subRows)
+	if err != nil {
+		return nil, err
 	}
-	_ = subRows.Close()
+	res.SubscriptionEvents = subEvents
 
 	return res, nil
+}
+
+// GetSubscriptionEventsInRange returns read-only cached events for subscriptionID in [rangeStart, rangeEnd)
+// even when enabled = 0, so solo-viewing a hidden subscription still displays its schedule.
+func (e *Engine) GetSubscriptionEventsInRange(subscriptionID string, rangeStart, rangeEnd time.Time) ([]CachedSubEvent, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	startISO, endISO, startDate, _, allDayEndExclusive := calendarRangeDateBounds(rangeStart, rangeEnd)
+	rows, err := e.db.Query(
+		`SELECT c.subscription_id, c.uid, c.recurrence_id, c.title, c.notes, c.location, c.url,
+		        c.is_all_day, c.start_at, c.end_at, c.fetched_at
+		 FROM subscription_events_cache c
+		 INNER JOIN calendar_subscriptions s ON s.id = c.subscription_id
+		 WHERE s.deleted = 0 AND c.subscription_id = ?
+		   AND ((c.is_all_day = 0 AND c.start_at < ? AND c.end_at > ?)
+		        OR (c.is_all_day = 1 AND c.start_at < ? AND c.end_at > ?))
+		 ORDER BY c.start_at ASC`,
+		subscriptionID, endISO, startISO, allDayEndExclusive, startDate,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return scanCachedSubEvents(rows)
 }
 
 func scanConflicts(rows *sql.Rows) ([]ConflictCopy, error) {

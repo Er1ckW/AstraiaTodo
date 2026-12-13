@@ -16,7 +16,7 @@ import (
 
 func (a *App) middlePaneView() {
 	ui.Show(
-		func() bool { return a.navID.Get() == "calendar" },
+		func() bool { return isCalendarNav(a.navID.Get()) },
 		func() { a.calendarView() },
 		func() { a.tasksView() },
 	)
@@ -32,16 +32,22 @@ func (a *App) desktopShellView(c *ui.Context) {
 				func() { a.settingsView() },
 				func() {
 					ui.Show(
-						a.showInspector,
+						func() bool { return a.showInspector.Get() && a.inspectorFullPage.Get() },
+						func() { a.inspectorPane() },
 						func() {
-							ui.Split(
-								a.inspectorW,
-								func() { a.middlePaneView() },
-								func() { a.inspectorPane() },
-							).Second().Reset(340).Limits(ui.SplitLimits{FirstMin: 420, SecondMin: 260}).Style(s.Width(s.Fill), s.Height(s.Fill))
-						},
-						func() {
-							a.middlePaneView()
+							ui.Show(
+								a.showInspector,
+								func() {
+									ui.Split(
+										a.inspectorW,
+										func() { a.middlePaneView() },
+										func() { a.inspectorPane() },
+									).Second().Reset(380).Limits(ui.SplitLimits{FirstMin: 380, SecondMin: 260}).Style(s.Width(s.Fill), s.Height(s.Fill))
+								},
+								func() {
+									a.middlePaneView()
+								},
+							)
 						},
 					)
 				},
@@ -87,6 +93,19 @@ func (a *App) View() {
 		}
 	})
 
+	firstNavFullPage := true
+	ui.Watch(a.navID.Get, func(_, _ string) {
+		if firstNavFullPage {
+			firstNavFullPage = false
+			return
+		}
+		if a.inspectorFullPage.Peek() {
+			a.inspectorFullPage.Set(false)
+			a.focusRootTaskID.Set("")
+			a.RefreshAll()
+		}
+	})
+
 	// Global keyboard shortcuts
 	ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
 		if a.navID.Peek() == "settings" {
@@ -97,7 +116,7 @@ func (a *App) View() {
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
 		if isCompactViewportPeek(c) {
-			if a.selectedListID.Peek() != "" || a.selectedTaskID.Peek() != "" || a.selectedEventID.Peek() != "" {
+			if a.selectedListID.Peek() != "" || a.selectedTaskID.Peek() != "" || a.selectedEventID.Peek() != "" || a.selectedSubID.Peek() != "" || a.selectedSubEvent.Peek() != nil {
 				a.mobileInspectorOpen.Set(!a.mobileInspectorOpen.Peek())
 			}
 			return
@@ -106,12 +125,13 @@ func (a *App) View() {
 	})
 	ui.Shortcut(0, ui.KeyTab, func() {
 		if c.FocusTakesText() ||
-			a.navID.Peek() == "calendar" ||
+			isCalendarNav(a.navID.Peek()) ||
 			a.navID.Peek() == "settings" ||
 			a.paletteState.Open.Peek() ||
 			a.showNewListModal.Peek() ||
 			a.showNewTagModal.Peek() ||
 			a.showNewEventModal.Peek() ||
+			a.showNewSubModal.Peek() ||
 			a.showDeleteConfirm.Peek() ||
 			a.showDeleteListConfirm.Peek() ||
 			a.showParentCompleteModal.Peek() {
@@ -121,12 +141,13 @@ func (a *App) View() {
 	})
 	ui.Shortcut(ui.Shift, ui.KeyTab, func() {
 		if c.FocusTakesText() ||
-			a.navID.Peek() == "calendar" ||
+			isCalendarNav(a.navID.Peek()) ||
 			a.navID.Peek() == "settings" ||
 			a.paletteState.Open.Peek() ||
 			a.showNewListModal.Peek() ||
 			a.showNewTagModal.Peek() ||
 			a.showNewEventModal.Peek() ||
+			a.showNewSubModal.Peek() ||
 			a.showDeleteConfirm.Peek() ||
 			a.showDeleteListConfirm.Peek() ||
 			a.showParentCompleteModal.Peek() {
@@ -140,6 +161,7 @@ func (a *App) View() {
 			a.showNewListModal.Peek() ||
 			a.showNewTagModal.Peek() ||
 			a.showNewEventModal.Peek() ||
+			a.showNewSubModal.Peek() ||
 			a.showDeleteConfirm.Peek() ||
 			a.showDeleteListConfirm.Peek() ||
 			a.showParentCompleteModal.Peek() ||
@@ -150,6 +172,10 @@ func (a *App) View() {
 			if a.mobileInspectorOpen.Peek() {
 				a.CloseInspectorDrawer(c)
 			}
+			return
+		}
+		if a.inspectorFullPage.Peek() {
+			a.inspectorFullPage.Set(false)
 			return
 		}
 		if a.showInspector.Peek() {
@@ -170,7 +196,12 @@ func (a *App) View() {
 		}
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyN, func() {
-		if a.navID.Peek() == "calendar" {
+		nav := a.navID.Peek()
+		if isReadOnlySubNav(nav) {
+			c.Toast("当前为只读订阅日历，无法直接新建日程")
+			return
+		}
+		if isCalendarNav(nav) {
 			a.openNewEventModal(a.calFocusDate.Peek().Format("2006-01-02"), "18:00", "20:00", false)
 		} else if a.quickAddFocusEl != nil {
 			a.quickAddFocusEl.Focus()
